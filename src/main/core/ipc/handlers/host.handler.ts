@@ -6,11 +6,13 @@ import { DATA_EVENTS, type Host, type Device } from '@shared/ipc/data.types'
 import { hostManager } from '../../store/managers'
 import { logger } from '../../logger'
 import { isAxiosError } from '@shared/api/request'
+import { normalizeHostAddress } from '@shared/api/address'
 import dns from 'dns'
 import { promisify } from 'util'
 import ipLib from 'ip'
 
 const resolve4 = promisify(dns.resolve4)
+const resolve6 = promisify(dns.resolve6)
 
 /**
  * 处理错误，只返回错误信息，不打印日志（日志已在 manager 层打印）
@@ -301,7 +303,7 @@ export function registerHostHandlers() {
     try {
       // 如果已经是 IP，直接返回
       if (ipLib.isV4Format(domain) || ipLib.isV6Format(domain)) {
-        return { success: true, data: domain }
+        return { success: true, data: normalizeHostAddress(domain) }
       }
 
       // 处理 localhost
@@ -309,12 +311,21 @@ export function registerHostHandlers() {
         return { success: true, data: '127.0.0.1' }
       }
 
-      const addresses = await resolve4(domain)
+      let addresses: string[] = []
+      try {
+        addresses = await resolve4(domain)
+      } catch {
+        // 由下方统一回退到 AAAA。
+      }
+      if (addresses.length === 0) {
+        // 保持原有 IPv4 优先行为，仅在没有 A 记录时回退到 AAAA。
+        addresses = await resolve6(domain)
+      }
       if (!addresses || addresses.length === 0) {
         throw new Error(`无法解析域名: ${domain}`)
       }
 
-      const ip = addresses[0]
+      const ip = normalizeHostAddress(addresses[0])
       const duration = Date.now() - startTime
       logger.info(
         `[HostHandler] RESOLVE_DOMAIN success: domain=${domain}, ip=${ip}, duration=${duration}ms`

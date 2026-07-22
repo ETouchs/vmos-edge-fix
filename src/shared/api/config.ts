@@ -1,3 +1,5 @@
+import { formatHostForUrl } from './address'
+
 export const API_CONFIG = {
   SUCCESS_CODE: 200,
   // 默认端口
@@ -129,5 +131,5 @@ export function buildApiUrl(
   path: string,
   port: number = API_CONFIG.DEFAULT_PORT
 ): string {
-  return `http://${ip}:${port}${path?.trim()}`
+  return `http://${formatHostForUrl(ip)}:${port}${path?.trim()}`
 }

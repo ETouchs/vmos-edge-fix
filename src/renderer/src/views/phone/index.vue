@@ -23,24 +23,10 @@
         </div>
         <p
           class="device-ip"
-          :title="
-            phoneDevice?.network_mode === 'macvlan'
-              ? `${phoneDevice?.ip}:${MacvlanPortMap.adb}`
-              : `${phoneDevice?.host_ip}:${phoneDevice?.adb}`
-          "
-          @click="
-            handleCopy(
-              phoneDevice?.network_mode === 'macvlan'
-                ? `${phoneDevice?.ip}:${MacvlanPortMap.adb}`
-                : `${phoneDevice?.host_ip}:${phoneDevice?.adb}`
-            )
-          "
+          :title="phoneAdbAddress"
+          @click="handleCopy(phoneAdbAddress)"
         >
-          {{
-            phoneDevice?.network_mode === 'macvlan'
-              ? `${phoneDevice?.ip}:${MacvlanPortMap.adb}`
-              : `${phoneDevice?.host_ip}:${phoneDevice?.adb}`
-          }}
+          {{ phoneAdbAddress }}
         </p>
       </div>
       <div class="window-header-right">
@@ -240,7 +226,7 @@ import { MacvlanPortMap } from '@renderer/utils/constant'
 import { useRoute } from 'vue-router'
 import { buildDeviceApiUrl, API_CONTROL_CONFIG } from '@shared/api/controlConfig'
 
-import { request } from '@shared/api'
+import { formatHostForUrl, formatHostPort, request } from '@shared/api'
 import {
   Download,
   Document,
@@ -364,6 +350,14 @@ const rotationType = ref(0)
 const isClientReady = ref(false)
 const clientError = ref<string | null>(null)
 const phoneDevice = ref<Device>()
+const phoneAdbAddress = computed(() => {
+  const device = phoneDevice.value
+  if (!device) return ''
+
+  const host = device.network_mode === 'macvlan' ? device.ip : device.host_ip
+  const port = device.network_mode === 'macvlan' ? MacvlanPortMap.adb : device.adb
+  return host && port ? formatHostPort(host, port) : ''
+})
 const newMachineRef = ref<InstanceType<typeof newMachine>>()
 const isFirstSizeChange = ref(true)
 const isAudioEnabled = ref(false)
@@ -657,7 +651,9 @@ const getGroupControlDevices = (client: VmosEdgeClient) => {
         client?.joinGroupControl(
           running.map((item) => ({
             deviceId: item.id,
-            ip: item.network_mode === 'macvlan' ? item.ip || '' : item.host_ip || '',
+            ip: formatHostForUrl(
+              item.network_mode === 'macvlan' ? item.ip || '' : item.host_ip || ''
+            ),
             ports: {
               touch:
                 item.network_mode === 'macvlan'
@@ -673,9 +669,14 @@ const getGroupControlDevices = (client: VmosEdgeClient) => {
         client?.leaveGroupControl(
           targetsToLeave.map((item) => ({
             deviceId: item.id,
-            ip: item.host_ip || '',
+            ip: formatHostForUrl(
+              item.network_mode === 'macvlan' ? item.ip || '' : item.host_ip || ''
+            ),
             ports: {
-              touch: Number(item.tcp_control_port)
+              touch:
+                item.network_mode === 'macvlan'
+                  ? MacvlanPortMap.touch
+                  : Number(item.tcp_control_port)
             }
           }))
         )
@@ -738,10 +739,11 @@ const startClient = () => {
   }
   client = new VmosEdgeClient({
     config: {
-      ip:
+      ip: formatHostForUrl(
         phoneDevice.value?.network_mode === 'macvlan'
           ? phoneDevice.value?.ip || ''
-          : phoneDevice.value?.host_ip || '',
+          : phoneDevice.value?.host_ip || ''
+      ),
       deviceId: phoneDevice.value?.id || '',
       ports: {
         video:

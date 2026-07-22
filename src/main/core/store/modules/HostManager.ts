@@ -4,6 +4,7 @@ import { BaseManager } from './BaseManager'
 import { DeviceManager } from './DeviceManager'
 import { DATA_EVENTS } from '@shared/ipc/data.types'
 import { API_CONFIG, buildApiUrl } from '@shared/api/config'
+import { resolveDiscoveredHostAddress } from '@shared/api/address'
 import { request } from '@shared/api/request'
 import { shell } from 'electron'
 import { logger } from '../../logger'
@@ -111,6 +112,7 @@ export class HostManager extends BaseManager {
     )
     try {
       let isNew = false
+      let hostIp = ip
       this.dbInstance.transaction(() => {
         const existing = this.hostDao.getById(hostId)
 
@@ -127,11 +129,13 @@ export class HostManager extends BaseManager {
           logger.info(`[HostManager] handleHostDiscovery: creating new host id=${hostId}, ip=${ip}`)
           this.hostDao.insert(newHost)
         } else {
+          // IPv4 UDP 发现不覆盖用户已经登记的 IPv6 连接地址。
+          hostIp = resolveDiscoveredHostAddress(existing.ip, ip)
           logger.debug(
-            `[HostManager] handleHostDiscovery: updating existing host id=${hostId}, ip=${ip}`
+            `[HostManager] handleHostDiscovery: updating existing host id=${hostId}, ip=${hostIp}`
           )
           const updates: Partial<Host> = {
-            ip,
+            ip: hostIp,
             status: 'online',
             lastActiveTime: Date.now()
           }
@@ -152,11 +156,11 @@ export class HostManager extends BaseManager {
         }
       } else {
         logger.info(
-          `[HostManager] handleHostDiscovery success: host updated id=${hostId}, ip=${ip}, duration=${duration}ms`
+          `[HostManager] handleHostDiscovery success: host updated id=${hostId}, ip=${hostIp}, duration=${duration}ms`
         )
         this.notifyFrontend(DATA_EVENTS.HOST_UPDATED, {
           id: hostId,
-          ip,
+          ip: hostIp,
           status: 'online',
           name: hostName
         })
@@ -289,7 +293,7 @@ export class HostManager extends BaseManager {
   }
 
   public async openApiDetail(device: Device) {
-    const url = `http://${device.host_ip}:${API_CONFIG.DEFAULT_PORT}/docs`
+    const url = buildApiUrl(device.host_ip || '', '/docs')
     logger.info(`[HostManager] openApiDetail called:`, { device, url })
     try {
       await shell.openExternal(url)

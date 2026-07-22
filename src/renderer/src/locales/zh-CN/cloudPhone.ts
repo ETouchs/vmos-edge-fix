@@ -291,7 +291,7 @@ export default {
   selectHostGroup: '选择主机分组',
   selectHostGroupPlaceholder: '请选择主机分组',
   hostIp: '主机IP',
-  hostIpPlaceholder: '请输入主机IP，多个IP请用逗号隔开',
+  hostIpPlaceholder: '请输入主机 IPv4、IPv6 或域名，多个地址请用逗号或换行分隔',
   enterHostIp: '请输入主机IP',
   invalidIpFormat: '以下地址格式不正确: {ips}',
   selectGroup: '请选择分组',

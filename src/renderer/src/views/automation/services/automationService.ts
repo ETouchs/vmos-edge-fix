@@ -1,5 +1,5 @@
 import type { Device } from '@shared/ipc/data.types'
-import { Request as ApiRequest } from '@shared/api'
+import { buildDeviceApiUrl, Request as ApiRequest } from '@shared/api'
 import { API_CONTROL_CONFIG } from '@shared/api/controlConfig'
 import { t } from '@renderer/locales'
 
@@ -29,8 +29,7 @@ export class AutomationService {
   static getDeviceApiUrl(device: Device, path: string): string {
     const ip = device.host_ip
     const port = 18182 // 默认 API 端口
-    const cleanPath = path.startsWith('/') ? path.slice(1) : path
-    return `http://${ip}:${port}/android_api/v2/${device.id}/${cleanPath}`
+    return buildDeviceApiUrl(ip || '', device.id, path, port)
   }
 
   /**

@@ -25,8 +25,7 @@
 import { ref, computed } from 'vue'
 import { ipc } from '@renderer/core/ipc'
 import { DATA_EVENTS, Group } from '@shared/ipc/data.types'
-import { API_CONFIG } from '@shared/api/config'
-import { request } from '@shared/api'
+import { API_CONFIG, buildApiUrl, isIpv6Address, normalizeHostAddress, request } from '@shared/api'
 import { ElForm, ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
@@ -38,7 +37,6 @@ const formRef = ref<InstanceType<typeof ElForm>>()
 const groups = ref<Group[]>([])
 
 const ipv4Reg = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
-const ipv6Reg = /^([\da-fA-F]{1,4}:){7}[\da-fA-F]{1,4}$/
 
 const validateIPs = (_rule: any, value: string, callback: any) => {
   if (!value) {
@@ -53,7 +51,10 @@ const validateIPs = (_rule: any, value: string, callback: any) => {
   }
 
   const domainRegex = /^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/
-  const invalidIps = ips.filter(ip => !ipv4Reg.test(ip) && !ipv6Reg.test(ip) && !domainRegex.test(ip))
+  const invalidIps = ips.filter((ip) => {
+    const address = normalizeHostAddress(ip)
+    return !ipv4Reg.test(address) && !isIpv6Address(address) && !domainRegex.test(address)
+  })
 
   if (invalidIps.length > 0) {
     return callback(new Error(t('cloudPhone.invalidIpFormat', { ips: invalidIps.join(', ') })))
@@ -94,7 +95,7 @@ const fetchGroups = async () => {
 const checkHeartbeat = async (ips: string[]) => {
   const checkPromises = ips.map(async (ip) => {
     try {
-      const url = `http://${ip}:${API_CONFIG.DEFAULT_PORT}${API_CONFIG.PATHS.GET_HARDWARE_CFG}`
+      const url = buildApiUrl(ip, API_CONFIG.PATHS.GET_HARDWARE_CFG)
       const res = await request.get(url, null, { timeout: 3000 })
 
       if (!res?.data?.device_id) {
@@ -102,7 +103,7 @@ const checkHeartbeat = async (ips: string[]) => {
       }
 
       return { ip, id: res?.data?.device_id, success: true }
-    } catch (error) {
+    } catch {
       return { ip, id: null, success: false }
     }
   })
@@ -119,9 +120,9 @@ const handleAddHost = () => {
       let ipsArr = form.value.ips.split(/[,\n]/)
       let ips: string[] = []
       for (let ip of ipsArr) {
-        const ipOrDomain = ip.trim()
+        const ipOrDomain = normalizeHostAddress(ip)
         if (!ipOrDomain) continue
-        if (ipv4Reg.test(ipOrDomain) || ipv6Reg.test(ipOrDomain)) {
+        if (ipv4Reg.test(ipOrDomain) || isIpv6Address(ipOrDomain)) {
           ips.push(ipOrDomain)
         } else {
           try {
@@ -129,7 +130,9 @@ const handleAddHost = () => {
             if (res.success && res.data) {
               ips.push(res.data)
             }
-          } catch (e) { }
+          } catch {
+            continue
+          }
         }
       }
 
@@ -138,8 +141,6 @@ const handleAddHost = () => {
         ElMessage.warning(t('cloudPhone.enterValidHostAddress'))
         return
       }
-
-
       // 单次最多20个IP
       if (ips.length > 20) {
         ElMessage.warning(t('cloudPhone.max20Hosts'))

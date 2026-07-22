@@ -1,4 +1,5 @@
 import type { Device } from '@shared/ipc/data.types'
+import { formatHostForUrl } from '@shared/api/address'
 
 const DEVICE_SERVICE_PORT = 18185
 const CONTROL_SERVICE_PORT = 18182
@@ -74,11 +75,13 @@ function buildBaseCandidates(target: DeviceApiTarget, namespace: DeviceApiNamesp
   const segment = getNamespaceSegment(namespace)
 
   if (target.mode === 'direct') {
-    return [`http://${target.deviceIp}:${DEVICE_SERVICE_PORT}/api/${segment}`]
+    return [
+      `http://${formatHostForUrl(target.deviceIp || '')}:${DEVICE_SERVICE_PORT}/api/${segment}`
+    ]
   }
 
   return [
-    `http://${target.hostIp}:${CONTROL_SERVICE_PORT}/android_api/v2/${target.deviceId}/${segment}`
+    `http://${formatHostForUrl(target.hostIp || '')}:${CONTROL_SERVICE_PORT}/android_api/v2/${target.deviceId}/${segment}`
   ]
 }
 

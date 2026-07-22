@@ -481,6 +481,7 @@ import { VmosEdgeClient, VmosEdgeClientEvents } from '@vmosedge/web-sdk'
 import { MacvlanPortMap } from '@renderer/utils/constant'
 import { ipc } from '@renderer/core/ipc'
 import { type Device, DATA_EVENTS, DeviceState } from '@shared/ipc/data.types'
+import { formatHostForUrl } from '@shared/api'
 import { logger } from '@renderer/utils/logger'
 import { createDeviceApiTarget } from '@renderer/utils/deviceApi'
 import { logVmosEdgeClientInternalError } from '@renderer/utils/vmosEdgeClientLogger'
@@ -772,10 +773,11 @@ const startClient = async () => {
 
   client = new VmosEdgeClient({
     config: {
-      ip:
+      ip: formatHostForUrl(
         selectedDevice.value.network_mode === 'macvlan'
           ? selectedDevice.value.ip || ''
-          : selectedDevice.value.host_ip || '',
+          : selectedDevice.value.host_ip || ''
+      ),
       deviceId: selectedDevice.value.id,
       ports: {
         video:

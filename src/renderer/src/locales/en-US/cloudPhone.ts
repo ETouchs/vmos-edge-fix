@@ -299,7 +299,7 @@ export default {
   selectHostGroup: 'Select Host Group',
   selectHostGroupPlaceholder: 'Please select host group',
   hostIp: 'Host IP',
-  hostIpPlaceholder: 'Please enter host IP, separate multiple IPs with commas',
+  hostIpPlaceholder: 'Enter a host IPv4, IPv6, or domain; separate addresses with commas or new lines',
   enterHostIp: 'Please enter host IP',
   invalidIpFormat: 'The following addresses have incorrect format: {ips}',
   selectGroup: 'Please select group',

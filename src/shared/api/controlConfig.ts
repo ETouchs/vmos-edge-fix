@@ -1,3 +1,5 @@
+import { formatHostForUrl } from './address'
+
 /**
  * 设备控制 API 配置
  *
@@ -157,5 +159,5 @@ export function buildDeviceApiUrl(
 
   // 构建完整的 API URL
   // 格式: http://{ip}:{port}/android_api/v2/{deviceId}/{path}
-  return `http://${ip}:${port}/android_api/v2/${deviceId}/${cleanPath}`
+  return `http://${formatHostForUrl(ip)}:${port}/android_api/v2/${deviceId}/${cleanPath}`
 }

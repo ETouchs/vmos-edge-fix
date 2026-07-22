@@ -4,6 +4,7 @@
  */
 
 import type { Device } from '@shared/ipc/data.types'
+import { buildDeviceApiUrl } from '@shared/api'
 import {
   buildDeviceModuleUrl,
   postDeviceModuleJson,
@@ -38,8 +39,7 @@ export interface ControlApiVersionInfo {
 const CONTROL_PORT = 18182
 
 function buildControlUrl(deviceId: string, hostIp: string, path: string): string {
-  const cleanPath = path.startsWith('/') ? path.slice(1) : path
-  return `http://${hostIp}:${CONTROL_PORT}/android_api/v2/${deviceId}/${cleanPath}`
+  return buildDeviceApiUrl(hostIp, deviceId, path, CONTROL_PORT)
 }
 
 type AiAgentTarget = Device | DeviceApiTarget | null | undefined

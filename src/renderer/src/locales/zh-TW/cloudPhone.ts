@@ -291,7 +291,7 @@ export default {
   selectHostGroup: '選擇主機分組',
   selectHostGroupPlaceholder: '請選擇主機分組',
   hostIp: '主機 IP',
-  hostIpPlaceholder: '請輸入主機 IP，多個 IP 請用逗號隔開',
+  hostIpPlaceholder: '請輸入主機 IPv4、IPv6 或網域，多個位址請用逗號或換行分隔',
   enterHostIp: '請輸入主機 IP',
   invalidIpFormat: '以下位址格式不正確：{ips}',
   selectGroup: '請選擇分組',

@@ -346,6 +346,7 @@ import ModifyPosition from './modules/modifyPosition.vue'
 import ModifySystemProperties from './modules/modifySystemProperties.vue'
 import CopyInfoDialog from './modules/copyInfoDialog.vue'
 import { useI18n } from 'vue-i18n'
+import { formatHostPort } from '@shared/api'
 
 const { t } = useI18n()
 
@@ -700,11 +701,11 @@ const getDeviceIpAdb = (device: Device): string => {
     }
     const ip = device.ip || ''
     const adbPort = MacvlanPortMap.adb
-    return ip && adbPort ? `${ip}:${adbPort}` : ''
+    return ip && adbPort ? formatHostPort(ip, adbPort) : ''
   } else {
     const hostIp = device.host_ip || ''
     const adb = device.adb
-    return hostIp && adb ? `${hostIp}:${adb}` : ''
+    return hostIp && adb ? formatHostPort(hostIp, adb) : ''
   }
 }
 
