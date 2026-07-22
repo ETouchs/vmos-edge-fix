@@ -19,4 +19,4 @@ export const globalComponents: { [key: string]: Component } = {
 }
 
 // 导出组件，方便按需导入
-export { VmosTable, VmosDialog, SvgIcon, CopyText, UploadCert, VmosTabs, VmosJson, AiAssistant }
+export { VmosTable, VmosDialog, SvgIcon, CopyText, UploadCert, VmosTabs, VmosJson }
