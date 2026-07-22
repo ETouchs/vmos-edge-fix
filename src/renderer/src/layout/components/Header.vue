@@ -4,7 +4,7 @@
     <div class="header-left">
       <div class="logo">
         <img :src="icon" alt="logo" class="logo-img" style="width: 32px; height: 32px" />
-        <span class="title">VMOS Edge</span>
+        <span class="title">VMOS Edge FIX</span>
       </div>
 
       <TabBar />

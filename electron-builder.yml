@@ -1,5 +1,5 @@
-appId: com.vmos.edge.desktop
-productName: VMOS Edge 2.0
+appId: com.vmos.edge.desktop.fix
+productName: VMOS Edge 2.0 Fix
 asar: true
 compression: maximum
 # 将 @vmosedge/proxy-sdk 整个包从 asar 中排除，因为包含可执行文件无法在 asar 中运行
@@ -28,7 +28,7 @@ extraResources:
 
 win:
   icon: build/icon.ico
-  executableName: vmos-edge-2.0
+  executableName: vmos-edge-2.0-fix
 
   extraResources:
     - from: resources/win

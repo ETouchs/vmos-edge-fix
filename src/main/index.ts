@@ -2,6 +2,7 @@
  * 云手机 Electron 主进程
  */
 
+import './bootstrap'
 import { app, BrowserWindow, powerMonitor } from 'electron'
 import path from 'path'
 import fs from 'fs'
@@ -57,13 +58,6 @@ app.on('render-process-gone', (_e, _wc, details) => {
 
 const udpScanner = new UDPScanner()
 const hostScannerQueue = new HostScannerQueue(10)
-
-/* -----------------------------------------------------
- * Electron 启动优化参数
- * ---------------------------------------------------*/
-
-// 设置应用名称
-app.setName('VMOS Edge')
 
 /* -----------------------------------------------------
  * 创建窗口
@@ -134,7 +128,7 @@ function initDefaultConfigs(): void {
 app.whenReady().then(() => {
   logger.info('[App] Application is ready')
 
-  electronApp.setAppUserModelId('com.vmos.edge.desktop')
+  electronApp.setAppUserModelId('com.vmos.edge.desktop.fix')
 
   // 配置主进程请求语言头 - 从数据库获取
   Request.languageGetter = () => {
