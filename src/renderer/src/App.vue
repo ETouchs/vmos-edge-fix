@@ -1,7 +1,7 @@
 <template>
   <el-config-provider :locale="currentElLocale">
     <router-view />
-    <DesktopUpdateChecker />
+    <DesktopUpdateChecker v-if="ENABLE_DESKTOP_UPDATE_CHECK" />
   </el-config-provider>
 </template>
 
@@ -12,6 +12,8 @@ import { useLocale } from './hooks/useLocale'
 import { useTheme } from './hooks/useTheme'
 import { ipc, MEDIAMTX_LOG } from '@renderer/core/ipc'
 import DesktopUpdateChecker from './components/DesktopUpdateChecker.vue'
+
+const ENABLE_DESKTOP_UPDATE_CHECK = false
 
 const { currentElLocale, setupStorageListener } = useLocale()
 const { initTheme, setupThemeListener } = useTheme()

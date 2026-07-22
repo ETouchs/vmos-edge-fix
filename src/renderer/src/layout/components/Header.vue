@@ -21,7 +21,7 @@
       </a>
 
       <!-- 语言切换 -->
-      <el-dropdown @command="handleLanguageChange">
+      <el-dropdown v-if="ENABLE_LANGUAGE_SWITCH" @command="handleLanguageChange">
         <span class="header-tool-item">
           {{ currentLanguageLabel }}
           <el-icon class="el-icon--right">
@@ -114,6 +114,7 @@ import { copyToClipboard } from '@renderer/utils'
 const version = __APP_VERSION__
 const versionCode = __APP_VERSION_CODE__
 const versionHash = __APP_VERSION_HASH__
+const ENABLE_LANGUAGE_SWITCH = false
 
 const showVersionTooltip = ref(false)
 

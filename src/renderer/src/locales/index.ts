@@ -3,23 +3,14 @@ import zhCN from './zh-CN'
 import zhTW from './zh-TW'
 import enUS from './en-US'
 
-// 获取浏览器/系统语言
-const getSystemLanguage = () => {
-  const lang = navigator.language
-  if (lang && lang.toLowerCase().startsWith('zh')) {
-    return 'zh-CN'
-  }
-  // 默认使用英文
-  return 'en-US'
-}
-
-// 优先级：本地缓存 > 系统语言 > 英文
-const defaultLocale = localStorage.getItem('app-language') || getSystemLanguage()
+// fix 版本固定使用简体中文，并覆盖旧版本遗留的语言选择。
+const defaultLocale = 'zh-CN'
+localStorage.setItem('app-language', defaultLocale)
 
 const i18n = createI18n({
   legacy: false, // 使用 Composition API 模式
   locale: defaultLocale,
-  fallbackLocale: 'en-US', // 缺省语言设为英文
+  fallbackLocale: 'zh-CN',
   globalInjection: true, // 允许在模板中直接使用 $t
   messages: {
     'zh-CN': zhCN,

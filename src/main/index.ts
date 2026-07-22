@@ -109,7 +109,7 @@ function initDefaultConfigs(): void {
       [CONFIG_KEYS.MAIN_WINDOW_SIZE]: 'standard',
       [CONFIG_KEYS.WHEEL_SPEED]: '100',
       [CONFIG_KEYS.KEEP_HOVER_MOVE]: '0',
-      [CONFIG_KEYS.APP_LANGUAGE]: app.getLocale() || 'zh-CN',
+      [CONFIG_KEYS.APP_LANGUAGE]: 'zh-CN',
       [CONFIG_KEYS.IS_STREAMING]: '0',
       [CONFIG_KEYS.THEME_MODE]: 'light',
       [CONFIG_KEYS.THEME_COLOR]: '#409eff',
@@ -119,6 +119,8 @@ function initDefaultConfigs(): void {
 
     // 显式重置推流状态，确保客户端重启后必定关闭
     configManager.setValue(CONFIG_KEYS.IS_STREAMING, '0')
+    // fix 版本固定使用简体中文，覆盖旧版本保存的语言配置
+    configManager.setValue(CONFIG_KEYS.APP_LANGUAGE, 'zh-CN')
 
     logger.info('[Init] Default configs initialized')
   } catch (error) {
