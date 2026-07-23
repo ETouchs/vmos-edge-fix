@@ -228,7 +228,7 @@
               <el-divider v-if="item.divided && index > 0" direction="vertical" />
               <el-button text @click="handleDeviceDropdownClick(item.command, selectedRows as Device[])"
                 class="batch-operation-btn">
-                <svg-icon :name="item.command" v-if="item.command" style="margin-right: 3px" />
+                <svg-icon :name="item.icon || item.command" v-if="item.command" style="margin-right: 3px" />
                 {{ item.label }}
               </el-button>
             </template>
@@ -264,6 +264,7 @@
     <DeviceInfo ref="deviceInfoRef" />
     <BackupDialog ref="backupDialogRef" />
     <SetProxy ref="setProxyRef" />
+    <BatchProxy ref="batchProxyRef" />
     <SetTimeZoneLanguage ref="setTimeZoneLanguageRef" />
     <ExecCommand ref="execCommandRef" />
     <BatchExecuteScript ref="batchExecuteScriptRef" />
@@ -325,6 +326,7 @@ import DeviceClone from './modules/deviceClone.vue'
 import CreateCloud from './components/CreateCloud.vue'
 import BatchInstall from './modules/batchInstall.vue'
 import SetProxy from './modules/setProxy.vue'
+import BatchProxy from './modules/batchProxy.vue'
 import { copyToClipboard } from '@renderer/utils/index'
 import { ipc } from '@renderer/core/ipc'
 import { DATA_EVENTS } from '@shared/ipc/data.types'
@@ -369,6 +371,7 @@ const createCloudRef = ref<InstanceType<typeof CreateCloud>>()
 const deviceInfoRef = ref<InstanceType<typeof DeviceInfo>>()
 const backupDialogRef = ref<InstanceType<typeof BackupDialog>>()
 const setProxyRef = ref<InstanceType<typeof SetProxy>>()
+const batchProxyRef = ref<InstanceType<typeof BatchProxy>>()
 const modifyPositionRef = ref<InstanceType<typeof ModifyPosition>>()
 const setTimeZoneLanguageRef = ref<InstanceType<typeof SetTimeZoneLanguage>>()
 const modifySystemPropertiesRef = ref<InstanceType<typeof ModifySystemProperties>>()
@@ -505,6 +508,7 @@ const {
     newMachineRef,
     deviceCloneRef,
     setProxyRef,
+    batchProxyRef,
     setTimeZoneLanguageRef,
     modifySystemPropertiesRef,
     execCommandRef,

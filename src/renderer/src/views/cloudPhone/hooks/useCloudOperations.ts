@@ -18,6 +18,7 @@ export interface OperationRefs {
   newMachineRef: any
   deviceCloneRef: any
   setProxyRef: any
+  batchProxyRef: any
   setTimeZoneLanguageRef: any
   execCommandRef: any
   batchInstallRef: any
@@ -106,6 +107,13 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       { label: t('cloudPhone.deleteDevice'), command: 'delete' },
 
       // 工具和功能操作
+      {
+        label: t('cloudPhone.setProxy'),
+        command: 'batch-set-proxy',
+        icon: 'proxy',
+        divided: true
+      },
+      { label: t('cloudPhone.closeProxy'), command: 'batch-close-proxy', icon: 'proxy' },
       { label: t('cloudPhone.executeCommand'), command: 'execute-command', divided: true },
       { label: t('cloudPhone.batchExecuteScript'), command: 'batch-execute-script' },
       { label: t('cloudPhone.closeScriptExecution'), command: 'close-script-execution' },
@@ -499,6 +507,29 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       },
       action: (devices) => {
         handleCloseProxy(devices)
+      }
+    },
+    'batch-set-proxy': {
+      validator: (devices) => {
+        if (devices.length === 0)
+          return t('cloudPhone.selectDevices', { action: t('cloudPhone.setProxy') })
+        return requireState(DeviceState.StateRunning, t('cloudPhone.onlyRunningForProxy'))(devices)
+      },
+      action: (devices) => {
+        refs.batchProxyRef.value?.init('set', devices)
+      }
+    },
+    'batch-close-proxy': {
+      validator: (devices) => {
+        if (devices.length === 0)
+          return t('cloudPhone.selectDevices', { action: t('cloudPhone.closeProxy') })
+        return requireState(
+          DeviceState.StateRunning,
+          t('cloudPhone.onlyRunningForCloseProxy')
+        )(devices)
+      },
+      action: (devices) => {
+        refs.batchProxyRef.value?.init('close', devices)
       }
     },
     'set-timezone-language': {

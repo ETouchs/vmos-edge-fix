@@ -178,6 +178,19 @@ API 参考文档中的现状：
 
 API 文档未明确承诺 IPv6，因此不同 CBS/镜像版本仍需实际验证监听地址。客户端不会依赖接口响应中的自报 IPv4 作为已添加 IPv6 主机的连接地址。
 
+### 6.3 2.2.4 批量代理的版本边界
+
+2.2.4 安装包中的批量设置和关闭代理会逐台请求：
+
+```text
+POST http://{host_ip}:18182/android_api/v1/proxy_set/{db_id}
+GET  http://{host_ip}:18182/android_api/v1/proxy_stop/{db_id}
+```
+
+该安装包的 `buildApiUrl()` 仍直接拼接 `${ip}`，没有调用 `formatHostForUrl()`。裸 IPv6 会生成缺少方括号的无效 URL，因此官方 2.2.4 构建本身不具备这两条批量代理链路的 IPv6 支持。
+
+当前 `fix-master` 已在公共 `buildApiUrl()` 中统一处理 IPv6。移植 2.2.4 的 `batchProxy` 时继续复用了该公共构造器，没有带入旧版 URL 拼接，因此当前分支的批量设置和关闭代理会生成合法的 IPv6 URL。完整业务链路见 [2.2.4批量设置和关闭代理逻辑](./2.2.4批量设置和关闭代理逻辑.md)。
+
 ## 7. 本次实现与保留边界
 
 ### 7.1 已实现：地址规范化和 URL 构造
