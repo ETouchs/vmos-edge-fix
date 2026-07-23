@@ -131,7 +131,12 @@ export interface Proxy {
   password?: string
   // 对于 vmess �?ss 协议，存储原始链接字符串
   rawLink?: string
-  lastCheckStatus: 'success' | 'failed'
+  ip?: string
+  country?: string
+  city?: string
+  timezone?: string
+  loc?: string
+  lastCheckStatus: 'success' | 'failed' | ''
   createTime: number
 }
 // Events

@@ -4,6 +4,9 @@ import { logger } from '../../logger'
 import { proxyManager } from '../../store/managers'
 import type { Proxy } from '@shared/ipc/data.types'
 import { isAxiosError } from '@shared/api/request'
+import { dialog } from 'electron'
+import fs from 'fs'
+import { formatTime } from '@shared/api'
 
 /**
  * 处理错误，只返回错误信息，不打印日志（日志已在 manager 层打印）
@@ -93,19 +96,57 @@ export function registerProxyHandlers() {
   )
 
   // 批量添加代理
-  handle<Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>[], { success: number; failed: number; errors: string[] }>(
-    PROXY_EVENTS.BATCH_ADD_PROXY,
-    async (proxies) => {
-      logger.info(`[ProxyHandler] BATCH_ADD_PROXY request: count=${proxies.length}`)
-      try {
-        const result = await proxyManager.batchAddProxies(proxies)
-        logger.info(`[ProxyHandler] BATCH_ADD_PROXY success`)
-        return { success: true, data: result }
-      } catch (error) {
-        return handleError(error)
-      }
+  handle<
+    Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>[],
+    { success: number; failed: number; errors: string[] }
+  >(PROXY_EVENTS.BATCH_ADD_PROXY, async (proxies) => {
+    logger.info(`[ProxyHandler] BATCH_ADD_PROXY request: count=${proxies.length}`)
+    try {
+      const result = await proxyManager.batchAddProxies(proxies)
+      logger.info(`[ProxyHandler] BATCH_ADD_PROXY success`)
+      return { success: true, data: result }
+    } catch (error) {
+      return handleError(error)
     }
-  )
+  })
+
+  // 导出代理源数据
+  handle<
+    Pick<
+      Proxy,
+      | 'name'
+      | 'protocol'
+      | 'host'
+      | 'port'
+      | 'username'
+      | 'password'
+      | 'rawLink'
+      | 'ip'
+      | 'country'
+      | 'timezone'
+      | 'loc'
+    >[],
+    { filePath: string } | undefined
+  >(PROXY_EVENTS.EXPORT_PROXIES, async (proxies) => {
+    logger.info(`[ProxyHandler] EXPORT_PROXIES request: count=${proxies.length}`)
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog({
+        defaultPath: `proxies-${formatTime(Date.now(), 'yyyy-MM-dd-HH-mm-ss')}.json`,
+        filters: [{ name: 'JSON', extensions: ['json'] }]
+      })
+
+      if (canceled || !filePath) {
+        return { success: true }
+      }
+
+      fs.writeFileSync(filePath, JSON.stringify(proxies, null, 2), 'utf-8')
+      logger.info(`[ProxyHandler] EXPORT_PROXIES success: filePath=${filePath}`)
+      return { success: true, data: { filePath } }
+    } catch (error) {
+      logger.error('[ProxyHandler] EXPORT_PROXIES failed:', error)
+      return handleError(error)
+    }
+  })
 
   // 更新代理
   handle<

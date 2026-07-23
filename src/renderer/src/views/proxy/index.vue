@@ -36,18 +36,32 @@
             {{ t('common.reset') }}
           </el-button>
 
-          <el-button type="primary" @click="triggerImport" plain>
-            <el-icon class="el-icon--left"><Upload /></el-icon>
-            {{ t('proxy.importProxy') }}
-          </el-button>
           <el-button type="primary" @click="showAddDialog" plain>
             <el-icon class="el-icon--left"><Plus /></el-icon>
             {{ t('proxy.addProxy') }}
           </el-button>
-          <el-button type="danger" plain :loading="deleteLoading" @click="handleBatchDelete">
-            <el-icon class="el-icon--left"><Delete /></el-icon>
-            {{ t('proxy.batchDelete') }}
-          </el-button>
+          <el-dropdown trigger="click" @command="handleMoreCommand">
+            <el-button plain>
+              {{ t('proxy.moreOperations') }}
+              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="import-protocol">
+                  {{ t('proxy.protocolImport') }}
+                </el-dropdown-item>
+                <el-dropdown-item command="import-source">
+                  {{ t('proxy.importSource') }}
+                </el-dropdown-item>
+                <el-dropdown-item command="export">
+                  {{ t('proxy.exportSource') }}
+                </el-dropdown-item>
+                <el-dropdown-item command="batch-delete" divided>
+                  {{ t('proxy.batchDelete') }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </el-form-item>
       </el-form>
     </div>
@@ -71,17 +85,19 @@
     <!-- 添加/编辑代理弹窗 -->
     <ProxyDialog ref="proxyDialogRef" @success="handleProxyDialogSuccess" />
     <ImportProxyDialog ref="importDialogRef" @success="handleImportDialogSuccess" />
+    <ImportProxySourceDialog ref="importSourceDialogRef" @imported="handleImportDialogSuccess" />
   </div>
 </template>
 
 <script setup lang="tsx">
 defineOptions({ name: 'Proxy' })
 import { ref, computed, reactive, onMounted } from 'vue'
-import { Plus, Search, Refresh, Delete, Edit, Upload } from '@element-plus/icons-vue'
+import { Plus, Search, Refresh, Delete, Edit, ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElForm, ElButton, ElTag, TableV2FixedDir } from 'element-plus'
 import VmosTable from '@renderer/components/table/index.vue'
 import ProxyDialog from './components/ProxyDialog.vue'
 import ImportProxyDialog from './components/ImportProxyDialog.vue'
+import ImportProxySourceDialog from './components/ImportProxySourceDialog.vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import type { Proxy } from '@shared/ipc/data.types'
@@ -93,6 +109,7 @@ const { t } = useI18n()
 const loading = ref(false)
 const proxyDialogRef = ref<InstanceType<typeof ProxyDialog>>()
 const importDialogRef = ref<InstanceType<typeof ImportProxyDialog>>()
+const importSourceDialogRef = ref<InstanceType<typeof ImportProxySourceDialog>>()
 const searchFormRef = ref<InstanceType<typeof ElForm>>()
 const searchForm = reactive({
   name: '',
@@ -394,6 +411,52 @@ const handleReset = () => {
  */
 const triggerImport = () => {
   importDialogRef.value?.init()
+}
+
+const handleMoreCommand = (command: string) => {
+  switch (command) {
+    case 'import-protocol':
+      triggerImport()
+      break
+    case 'import-source':
+      importSourceDialogRef.value?.open()
+      break
+    case 'export':
+      handleExport()
+      break
+    case 'batch-delete':
+      handleBatchDelete()
+      break
+  }
+}
+
+const handleExport = async () => {
+  try {
+    const proxies = filteredProxies.value.map((proxy) => ({
+      name: proxy.name,
+      protocol: proxy.protocol,
+      host: proxy.host,
+      port: proxy.port,
+      username: proxy.username,
+      password: proxy.password,
+      rawLink: proxy.rawLink,
+      ip: proxy.ip,
+      country: proxy.country,
+      timezone: proxy.timezone,
+      loc: proxy.loc
+    }))
+    const res = await ipc.invoke<{ filePath: string } | undefined>(
+      PROXY_EVENTS.EXPORT_PROXIES,
+      proxies
+    )
+    if (!res.success) {
+      ElMessage.error(res.error || t('proxy.exportFailed'))
+    } else if (res.data?.filePath) {
+      ElMessage.success(t('proxy.exportSuccess'))
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : t('proxy.exportFailed'))
+  }
 }
 
 const handleProxyDialogSuccess = () => {
