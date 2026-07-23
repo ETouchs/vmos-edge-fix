@@ -1,7 +1,7 @@
 {
   "name": "vmos-edge-desktop",
   "productName": "VMOS Edge Fix",
-  "version": "2.1.5-fix-2",
+  "version": "2.1.5-fix-3",
   "description": "VMOS Edge Desktop",
   "main": "./out/main/index.js",
   "author": "VMOS Edge",
@@ -17,7 +17,7 @@
     "build": "npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
+    "build:win": "npm run build && electron-builder --win --x64",
     "build:mac:intel:no": "npm run build && electron-builder --mac --x64",
     "build:mac:arm:no": "npm run build && electron-builder --mac --arm64",
     "build:mac:intel": "npm run build && node scripts/build-mac-notarize.cjs --x64",
