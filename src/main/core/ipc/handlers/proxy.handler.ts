@@ -66,19 +66,22 @@ export function registerProxyHandlers() {
   })
 
   // 查询代理
-  handle<{ name?: string; host?: string }, Proxy[]>(PROXY_EVENTS.QUERY_PROXIES, async (options) => {
-    logger.debug('[ProxyHandler] QUERY_PROXIES request:', options)
-    try {
-      const proxies = proxyManager.queryProxies(options)
-      logger.info(`[ProxyHandler] QUERY_PROXIES success: count=${proxies.length}`)
-      return {
-        success: true,
-        data: proxies
+  handle<{ name?: string; host?: string; groupId?: string }, Proxy[]>(
+    PROXY_EVENTS.QUERY_PROXIES,
+    async (options) => {
+      logger.debug('[ProxyHandler] QUERY_PROXIES request:', options)
+      try {
+        const proxies = proxyManager.queryProxies(options)
+        logger.info(`[ProxyHandler] QUERY_PROXIES success: count=${proxies.length}`)
+        return {
+          success: true,
+          data: proxies
+        }
+      } catch (error) {
+        return handleError(error)
       }
-    } catch (error) {
-      return handleError(error)
     }
-  })
+  )
 
   // 根据ID获取代理
   handle<string, Proxy | undefined>(PROXY_EVENTS.GET_PROXY_BY_ID, async (id) => {
@@ -124,6 +127,18 @@ export function registerProxyHandlers() {
       return handleError(error)
     }
   })
+
+  handle<{ proxyIds: string[]; groupId: string }, { moved: number }>(
+    PROXY_EVENTS.BATCH_MOVE_PROXIES,
+    async ({ proxyIds, groupId }) => {
+      try {
+        const result = proxyManager.batchMoveProxies(proxyIds, groupId)
+        return { success: true, data: result }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
 
   // 导出代理源数据
   handle<

@@ -85,7 +85,7 @@ import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import type { Proxy } from '@shared/ipc/data.types'
 
-type SourceProxy = Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>
+type SourceProxy = Omit<Proxy, 'id' | 'groupId' | 'createTime' | 'lastCheckStatus'>
 
 interface ParsedItem {
   valid: boolean
@@ -106,6 +106,7 @@ const VALID_PROTOCOLS: Proxy['protocol'][] = [
 const { t } = useI18n()
 const emit = defineEmits<{ imported: [] }>()
 const visible = ref(false)
+const targetGroupId = ref('proxy_default')
 const importing = ref(false)
 const items = ref<ParsedItem[]>([])
 const validItems = computed(() => items.value.filter((item) => item.valid && item.item))
@@ -186,7 +187,10 @@ const handleImport = async () => {
   try {
     const res = await ipc.invoke<{ success: number; failed: number; errors: string[] }>(
       PROXY_EVENTS.BATCH_ADD_PROXY,
-      validItems.value.map((entry) => ({ ...toRaw(entry.item!) }))
+      validItems.value.map((entry) => ({
+        ...toRaw(entry.item!),
+        groupId: targetGroupId.value
+      }))
     )
     if (!res.success || !res.data) {
       ElMessage.error(res.error || t('proxy.importFailed'))
@@ -214,7 +218,8 @@ const reset = () => {
   items.value = []
 }
 
-const open = () => {
+const open = (groupId: string = 'proxy_default') => {
+  targetGroupId.value = groupId
   reset()
   visible.value = true
 }

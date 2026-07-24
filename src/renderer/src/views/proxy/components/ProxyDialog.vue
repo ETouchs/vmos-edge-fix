@@ -272,6 +272,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 
 const visible = ref(false)
+const targetGroupId = ref('proxy_default')
 const saving = ref(false)
 const checking = ref(false)
 const testResult = ref<{ success: boolean; data?: any; error?: string } | null>(null)
@@ -288,7 +289,7 @@ const emit = defineEmits<{
 const formRef = ref<InstanceType<typeof ElForm>>()
 
 // 扩展的表单数据（包含所有协议的字段）
-interface ExtendedFormData extends Omit<Proxy, 'createTime' | 'lastCheckStatus'> {
+interface ExtendedFormData extends Omit<Proxy, 'groupId' | 'createTime' | 'lastCheckStatus'> {
   id: string
   name: string
   protocol: 'http' | 'https' | 'socks5' | 'vmess' | 'vless' | 'ss' | 'ssr'
@@ -564,7 +565,10 @@ const handleSave = async () => {
 
   saving.value = true
   try {
-    const updateData = buildUpdateData()
+    const updateData = {
+      ...buildUpdateData(),
+      ...(operationType.value === 'add' ? { groupId: targetGroupId.value } : {})
+    }
 
     const res =
       operationType.value === 'edit'
@@ -631,9 +635,14 @@ const handleCheckStrategyChange = () => {
   getCheckStrategy()
 }
 
-const init = (proxy?: Proxy | null, type: 'add' | 'edit' = 'add') => {
+const init = (
+  proxy?: Proxy | null,
+  type: 'add' | 'edit' = 'add',
+  groupId: string = 'proxy_default'
+) => {
   visible.value = true
   operationType.value = type
+  targetGroupId.value = groupId
   getCheckStrategy()
 
   if (!proxy || type !== 'edit') return

@@ -120,21 +120,14 @@
           />
           <el-table-column :label="t('cloudPhone.batchProxySelectProxy')" min-width="260">
             <template #default="{ row }">
-              <el-select
+              <ProxyCascader
                 :model-value="deviceProxyMap[row.db_id || '']"
-                filterable
+                :groups="proxyGroups"
+                :proxies="proxyList"
                 :disabled="isFormReadonly"
                 :placeholder="t('cloudPhone.batchProxySelectProxy')"
-                style="width: 100%"
                 @update:model-value="(value) => updateDeviceProxy(row.db_id || '', value)"
-              >
-                <el-option
-                  v-for="item in proxyList"
-                  :key="item.id"
-                  :label="`${item.name}(${item.host}:${item.port})`"
-                  :value="item.id"
-                />
-              </el-select>
+              />
             </template>
           </el-table-column>
           <el-table-column :label="t('common.action')" width="90" align="center">
@@ -176,21 +169,14 @@
 
         <template v-if="proxyMode === 'select'">
           <el-form-item>
-            <el-select
+            <ProxyCascader
               v-model="proxyForm.id"
-              filterable
+              :groups="proxyGroups"
+              :proxies="proxyList"
               :disabled="isFormReadonly"
               :placeholder="t('cloudPhone.selectProxyPlaceholder')"
-              style="width: 100%"
               @change="testResult = null"
-            >
-              <el-option
-                v-for="item in proxyList"
-                :key="item.id"
-                :label="`${item.name}(${item.host}:${item.port})`"
-                :value="item.id"
-              />
-            </el-select>
+            />
           </el-form-item>
 
           <div v-if="selectedProxy" class="exit-info-card">
@@ -270,21 +256,14 @@
             "
           />
         </div>
-        <el-select
+        <ProxyCascader
           v-if="proxyForm.isTransferAgent"
           v-model="proxyForm.transferAgentId"
-          filterable
+          :groups="proxyGroups"
+          :proxies="proxyList"
           :disabled="isFormReadonly"
           :placeholder="t('cloudPhone.selectTransferAgent')"
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in proxyList"
-            :key="item.id"
-            :label="`${item.name}(${item.host}:${item.port})`"
-            :value="item.id"
-          />
-        </el-select>
+        />
       </div>
 
       <div class="ip-simulator-card">
@@ -416,7 +395,8 @@ import { request, buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { CONFIG_KEYS } from '@shared/constant'
-import type { Device, Proxy } from '@shared/ipc/data.types'
+import { DATA_EVENTS, type Device, type Group, type Proxy } from '@shared/ipc/data.types'
+import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import {
   buildCustomProxyPayload,
   buildProxyPayload,
@@ -436,6 +416,7 @@ const visible = ref(false)
 const mode = ref<Mode>('set')
 const devices = ref<Device[]>([])
 const proxyList = ref<Proxy[]>([])
+const proxyGroups = ref<Group[]>([])
 const proxyForm = ref(createDefaultProxyForm())
 const checkStrategy = ref('default')
 const testResult = ref<{ success: boolean; data?: any; error?: string } | null>(null)
@@ -815,13 +796,16 @@ const handleSubmit = () => {
 }
 
 const loadSetModeResources = async () => {
-  const [proxyRes, configRes]: any[] = await Promise.all([
+  const [proxyRes, groupRes, configRes]: any[] = await Promise.all([
     ipc.invoke(PROXY_EVENTS.GET_PROXIES),
+    ipc.invoke(DATA_EVENTS.GET_GROUPS),
     ipc.invoke(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE)
   ])
   if (!proxyRes.success) throw new Error(proxyRes.error || t('common.operationFailed'))
+  if (!groupRes.success) throw new Error(groupRes.error || t('common.operationFailed'))
   if (!configRes.success) throw new Error(configRes.error || t('common.operationFailed'))
   proxyList.value = proxyRes.data || []
+  proxyGroups.value = (groupRes.data || []).filter((group: Group) => group.type === 'proxy')
   checkStrategy.value = configRes.data || 'default'
 }
 

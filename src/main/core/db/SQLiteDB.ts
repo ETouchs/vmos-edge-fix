@@ -337,6 +337,24 @@ export class SQLiteDB {
       // v8: custom_adis.id 迁移为 uuid TEXT 主键
       8: () => {
         this.migrateCustomAdisToUuidId()
+      },
+
+      // v9: 添加代理分组
+      9: () => {
+        this.ensureDefaultProxyGroup()
+        if (!this.columnExists('proxies', 'groupId')) {
+          this.addColumn('proxies', {
+            name: 'groupId',
+            type: 'TEXT',
+            defaultValue: 'proxy_default'
+          })
+        }
+        this.db
+          .prepare(
+            "UPDATE proxies SET groupId = 'proxy_default' WHERE groupId IS NULL OR groupId = ''"
+          )
+          .run()
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)')
       }
     }
 
@@ -437,12 +455,34 @@ export class SQLiteDB {
           .run('device_default', defaultGroupName, 'device', 0, Date.now())
       }
 
+      this.ensureDefaultProxyGroup()
+
       // 强制修正默认分组类型（确保旧数据迁移后类型正确）
       this.db.prepare("UPDATE groups SET type = 'host' WHERE id = 'default'").run()
       this.db.prepare("UPDATE groups SET type = 'device' WHERE id = 'device_default'").run()
+      this.db.prepare("UPDATE groups SET type = 'proxy' WHERE id = 'proxy_default'").run()
+      this.db
+        .prepare(
+          "UPDATE proxies SET groupId = 'proxy_default' WHERE groupId IS NULL OR groupId = ''"
+        )
+        .run()
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)')
     } catch (error) {
       logger.error('[SQLiteDB] initDefaults failed:', error)
     }
+  }
+
+  private ensureDefaultProxyGroup() {
+    const result = this.db
+      .prepare('SELECT count(*) as count FROM groups WHERE id = ?')
+      .get('proxy_default') as { count: number }
+    if (result.count > 0) return
+
+    const language = app.getLocale()
+    const defaultGroupName = language.indexOf('zh') !== -1 ? '默认分组' : 'Default Group'
+    this.db
+      .prepare('INSERT INTO groups (id, name, type, sortIndex, createTime) VALUES (?, ?, ?, ?, ?)')
+      .run('proxy_default', defaultGroupName, 'proxy', 0, Date.now())
   }
 
   /**

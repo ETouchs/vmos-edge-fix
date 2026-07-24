@@ -152,6 +152,7 @@ export const PROXIES_SCHEMA: TableSchema = {
   name: 'proxies',
   columns: [
     { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'groupId', type: 'TEXT', defaultValue: 'proxy_default' },
     { name: 'name', type: 'TEXT', notNull: true },
     { name: 'protocol', type: 'TEXT', notNull: true },
     { name: 'host', type: 'TEXT', notNull: true },
@@ -170,9 +171,11 @@ export const PROXIES_SCHEMA: TableSchema = {
     { name: 'createTime', type: 'INTEGER', defaultValue: 0 }
   ],
   indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_name ON proxies(name)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_host ON proxies(host)'
-  ]
+  ],
+  foreignKeys: ['FOREIGN KEY (groupId) REFERENCES groups(id)']
 }
 
 // Proxy test history 代理检测历史表结构
@@ -278,5 +281,5 @@ export function generateCreateTableSQL(schema: TableSchema): string {
 }
 
 // 数据库版本配置
-export const DB_VERSION = 8 // 当前数据库版本（custom_adis.id 切换为 uuid）
+export const DB_VERSION = 9 // 当前数据库版本（代理分组）
 export const DB_VERSION_KEY = 'user_version'

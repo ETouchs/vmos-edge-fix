@@ -1,7 +1,7 @@
 export interface Group {
   id: string
   name: string
-  type?: 'host' | 'device' // 分组类型
+  type?: 'host' | 'device' | 'proxy' // 分组类型
   sortIndex: number
   createTime: number
   lastActiveTime?: number
@@ -123,6 +123,7 @@ export interface Image {
 
 export interface Proxy {
   id: string
+  groupId: string
   name: string
   protocol: 'http' | 'https' | 'socks5' | 'vmess' | 'ss' | 'ssr' | 'vless'
   host: string

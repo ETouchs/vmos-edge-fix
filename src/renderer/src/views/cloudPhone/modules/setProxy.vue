@@ -97,20 +97,13 @@
             >
           </div>
         </template>
-        <el-select
+        <ProxyCascader
           v-model="proxyForm.id"
-          filterable
+          :groups="proxyGroups"
+          :proxies="proxyList"
           :placeholder="t('cloudPhone.selectProxyPlaceholder')"
-          style="width: 100%"
           @change="handleProxyChange"
-        >
-          <el-option
-            :label="`${item.name}(${item.host}:${item.port})`"
-            :value="item.id"
-            v-for="item in proxyList"
-            :key="item.id"
-          />
-        </el-select>
+        />
       </el-form-item>
       <el-form-item :label="t('cloudPhone.exitInfo')" prop="proxyInfo" v-if="checkVisible">
         <div class="proxy-info-wrapper">
@@ -185,18 +178,12 @@
         </el-col>
         <el-col :span="16" v-if="proxyForm.isTransferAgent">
           <el-form-item prop="transferAgentId" label-position="left">
-            <el-select
+            <ProxyCascader
               v-model="proxyForm.transferAgentId"
-              filterable
+              :groups="proxyGroups"
+              :proxies="proxyList"
               :placeholder="t('cloudPhone.selectTransferAgent')"
-            >
-              <el-option
-                :label="`${item.name}(${item.host}:${item.port})`"
-                :value="item.id"
-                v-for="item in proxyList"
-                :key="item.id"
-              />
-            </el-select>
+            />
           </el-form-item>
         </el-col>
         <el-col :span="24">
@@ -289,7 +276,7 @@ import { ref, toRaw, computed } from 'vue'
 import { InfoFilled, Check, Close, Connection, QuestionFilled } from '@element-plus/icons-vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
-import { type Device, type Proxy } from '@shared/ipc/data.types'
+import { DATA_EVENTS, type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import { useRouter } from 'vue-router'
 import { ElForm, ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '@shared/api'
@@ -299,9 +286,9 @@ import { CONFIG_KEYS } from '@shared/constant'
 import { languages } from '../data/languages'
 import { parseCoordinate } from '@renderer/utils'
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
-import { DATA_EVENTS } from '@shared/ipc/data.types'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
+import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -327,6 +314,7 @@ const currentProxy = ref<any>({
   nodes: []
 })
 const proxyList = ref<Proxy[]>([])
+const proxyGroups = ref<Group[]>([])
 const formRef = ref<InstanceType<typeof ElForm>>()
 const checking = ref(false)
 const checkStrategy = ref<string>('default')
@@ -723,10 +711,16 @@ const getCloudPhoneProxy = async () => {
   } catch (error) {}
 }
 const getProxy = async () => {
-  const res = await ipc.invoke(PROXY_EVENTS.GET_PROXIES)
-  if (res.success) {
-    proxyList.value = res.data as Proxy[]
+  const [proxyRes, groupRes] = await Promise.all([
+    ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES),
+    ipc.invoke<Group[]>(DATA_EVENTS.GET_GROUPS)
+  ])
+  if (proxyRes.success && groupRes.success) {
+    proxyList.value = proxyRes.data || []
+    proxyGroups.value = (groupRes.data || []).filter((group) => group.type === 'proxy')
     getCloudPhoneProxy()
+  } else {
+    ElMessage.error(proxyRes.error || groupRes.error || t('common.loadFailed'))
   }
 }
 

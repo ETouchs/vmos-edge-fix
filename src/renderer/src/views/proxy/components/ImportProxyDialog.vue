@@ -276,6 +276,7 @@ import { normalizeProxyImportLine } from '../utils/proxyImportNormalizer'
 const { t } = useI18n()
 
 const visible = ref(false)
+const targetGroupId = ref('proxy_default')
 const activeTab = ref('file')
 const importing = ref(false)
 const parsing = ref(false)
@@ -294,7 +295,8 @@ const emit = defineEmits<{
   success: [data: { count: number }]
 }>()
 
-const init = () => {
+const init = (groupId: string = 'proxy_default') => {
+  targetGroupId.value = groupId
   visible.value = true
   reset()
 }
@@ -559,7 +561,8 @@ const handleConfirm = async () => {
         const raw = toRaw(p)
         return {
           name: raw.name,
-          ...raw.payload
+          ...raw.payload,
+          groupId: targetGroupId.value
         }
       })
     )

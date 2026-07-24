@@ -9,6 +9,8 @@ export const PROXY_EVENTS = {
   ADD_PROXY: 'PROXY:ADD_PROXY',
   // 批量添加代理
   BATCH_ADD_PROXY: 'PROXY:BATCH_ADD_PROXY',
+  // 批量移动代理到分组
+  BATCH_MOVE_PROXIES: 'PROXY:BATCH_MOVE_PROXIES',
   // 导出代理源数据
   EXPORT_PROXIES: 'PROXY:EXPORT_PROXIES',
   // 更新代理

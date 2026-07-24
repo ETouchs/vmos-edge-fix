@@ -40,7 +40,7 @@ class Managers {
     this.automationScriptManager = new AutomationScriptManager()
     this.deviceManager = new DeviceManager(this.configManager)
     this.hostManager = new HostManager(this.deviceManager)
-    this.groupManager = new GroupManager(this.hostManager, this.deviceManager)
+    this.groupManager = new GroupManager(this.hostManager, this.deviceManager, this.proxyManager)
     this.imageManager = new ImageManager(this.configManager)
     this.groupControlManager = new GroupControlManager()
   }
