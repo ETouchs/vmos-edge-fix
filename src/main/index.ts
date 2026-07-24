@@ -16,7 +16,7 @@ import { UDPScanner } from './core/window/UdpScanner'
 import { HostScannerQueue } from './core/scheduler/deviceScheduler'
 import { configManager, mediaMtxManager } from './core/store/managers'
 import { logger } from './core/logger/Logger'
-import { CONFIG_KEYS } from '@shared/constant'
+import { CONFIG_KEYS, DEFAULT_VISIBLE_NAV_MENUS } from '@shared/constant'
 import { destroyProxyCheckWorkerManager } from './core/workers/ProxyCheckWorkerManager'
 import { destroyAgentWorkerManager } from './core/workers/AgentWorkerManager'
 import { SQLiteDB } from './core/db/SQLiteDB'
@@ -108,7 +108,8 @@ function initDefaultConfigs(): void {
       [CONFIG_KEYS.THEME_MODE]: 'light',
       [CONFIG_KEYS.THEME_COLOR]: '#409eff',
       [CONFIG_KEYS.STREAM_FPS]: '60',
-      [CONFIG_KEYS.STREAM_BITRATE]: '8'
+      [CONFIG_KEYS.STREAM_BITRATE]: '8',
+      [CONFIG_KEYS.DEFAULT_VISIBLE_MENUS]: JSON.stringify(DEFAULT_VISIBLE_NAV_MENUS)
     })
 
     // 显式重置推流状态，确保客户端重启后必定关闭

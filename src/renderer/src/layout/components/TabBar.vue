@@ -1,8 +1,7 @@
 <template>
   <div ref="containerRef" class="tab-bar">
     <div
-      v-for="(tab, index) in tabs"
-      v-show="index < visibleCount"
+      v-for="tab in visibleTabs"
       :key="tab.key"
       :class="['tab-item', { active: activeTab === tab.key }]"
       @click="handleTabClick(tab.key)"
@@ -32,7 +31,7 @@
 
   <div ref="measureContainerRef" class="tab-measure" aria-hidden="true">
     <div
-      v-for="(tab, index) in tabs"
+      v-for="(tab, index) in configuredVisibleTabs"
       :key="tab.key"
       :ref="(el) => setMeasureRef(el, index)"
       class="tab-item"
@@ -49,6 +48,14 @@ import { useRouter, useRoute } from 'vue-router'
 import { SvgIcon } from '@renderer/components'
 import { useI18n } from 'vue-i18n'
 import { More } from '@element-plus/icons-vue'
+import { ipc } from '@renderer/core/ipc'
+import { CONFIG_EVENTS } from '@shared/ipc/config.types'
+import {
+  CONFIG_KEYS,
+  DEFAULT_VISIBLE_NAV_MENUS,
+  parseVisibleNavMenus,
+  type NavMenuKey
+} from '@shared/constant'
 
 const GAP = 4
 const MORE_BUTTON_WIDTH = 44
@@ -57,7 +64,7 @@ const MAX_MEASURE_RETRIES = 6
 const { t, locale } = useI18n()
 
 interface Tab {
-  key: string
+  key: NavMenuKey
   label: string
   icon: any
   path: string
@@ -97,14 +104,22 @@ const handleTabClick = (key: string) => {
 const containerRef = ref<HTMLElement>()
 const measureContainerRef = ref<HTMLElement>()
 const measureRefs: Array<HTMLElement | undefined> = []
-const visibleCount = ref(tabs.value.length)
+const configuredVisibleMenuKeys = ref<NavMenuKey[]>([...DEFAULT_VISIBLE_NAV_MENUS])
+const visibleCount = ref(configuredVisibleMenuKeys.value.length)
+
+const configuredVisibleTabs = computed(() => {
+  const visibleKeys = new Set(configuredVisibleMenuKeys.value)
+  return tabs.value.filter((tab) => visibleKeys.has(tab.key))
+})
+
+const visibleTabs = computed(() => configuredVisibleTabs.value.slice(0, visibleCount.value))
 
 const setMeasureRef = (el: Element | ComponentPublicInstance | null, index: number) => {
   measureRefs[index] = el instanceof HTMLElement ? el : undefined
 }
 
 const readTabWidths = () =>
-  tabs.value.map((_tab, index) => {
+  configuredVisibleTabs.value.map((_tab, index) => {
     const element = measureRefs[index]
     return element ? element.offsetWidth + GAP : 0
   })
@@ -115,15 +130,21 @@ const computeVisible = () => {
 
   if (
     containerWidth <= 0 ||
-    tabWidths.length < tabs.value.length ||
+    tabWidths.length < configuredVisibleTabs.value.length ||
     tabWidths.some((width) => width <= 0)
   ) {
     return false
   }
 
+  if (configuredVisibleTabs.value.length === 0) {
+    visibleCount.value = 0
+    return true
+  }
+
+  const hasConfiguredHiddenTabs = configuredVisibleTabs.value.length < tabs.value.length
   const totalWidth = tabWidths.reduce((sum, width) => sum + width, 0)
-  if (totalWidth <= containerWidth) {
-    visibleCount.value = tabs.value.length
+  if (!hasConfiguredHiddenTabs && totalWidth <= containerWidth) {
+    visibleCount.value = configuredVisibleTabs.value.length
     return true
   }
 
@@ -177,6 +198,14 @@ onMounted(() => {
   }
 
   scheduleComputeVisible()
+
+  void ipc
+    .invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.DEFAULT_VISIBLE_MENUS)
+    .then((res) => {
+      if (res.success) {
+        configuredVisibleMenuKeys.value = parseVisibleNavMenus(res.data)
+      }
+    })
 })
 
 onUnmounted(() => {
@@ -190,7 +219,30 @@ onUnmounted(() => {
 
 watch(locale, () => scheduleComputeVisible(), { flush: 'post' })
 
-const overflowTabs = computed(() => tabs.value.slice(visibleCount.value))
+watch(
+  configuredVisibleTabs,
+  () => {
+    visibleCount.value = configuredVisibleTabs.value.length
+    scheduleComputeVisible()
+  },
+  { flush: 'post' }
+)
+
+const stopConfigUpdated = ipc.on<{ key: string; value?: string }>(
+  CONFIG_EVENTS.CONFIG_UPDATED,
+  ({ key, value }) => {
+    if (key === CONFIG_KEYS.DEFAULT_VISIBLE_MENUS) {
+      configuredVisibleMenuKeys.value = parseVisibleNavMenus(value)
+    }
+  }
+)
+
+onUnmounted(stopConfigUpdated)
+
+const overflowTabs = computed(() => {
+  const visibleKeys = new Set(visibleTabs.value.map((tab) => tab.key))
+  return tabs.value.filter((tab) => !visibleKeys.has(tab.key))
+})
 const isOverflowActive = computed(() =>
   overflowTabs.value.some((tab) => tab.key === activeTab.value)
 )

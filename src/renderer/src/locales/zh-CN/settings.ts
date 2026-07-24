@@ -5,6 +5,10 @@ export default {
   appearance: '外观设置',
   themeMode: '主题模式',
   themeColor: '主题色',
+  defaultVisibleMenus: '菜单默认显示列表',
+  selectDefaultVisibleMenus: '请选择默认显示的菜单',
+  defaultVisibleMenusDesc:
+    '选中的菜单默认显示在顶部；未选中的菜单收进“更多”，窗口缩小时仍会自动收起。',
   light: '浅色',
   dark: '深色',
   system: '跟随系统',

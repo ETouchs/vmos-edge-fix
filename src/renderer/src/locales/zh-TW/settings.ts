@@ -5,6 +5,10 @@ export default {
   appearance: '外觀設定',
   themeMode: '主題模式',
   themeColor: '主題色',
+  defaultVisibleMenus: '選單預設顯示清單',
+  selectDefaultVisibleMenus: '請選擇預設顯示的選單',
+  defaultVisibleMenusDesc:
+    '選取的選單預設顯示在頂部；未選取的選單收進「更多」，視窗縮小時仍會自動收起。',
   light: '淺色',
   dark: '深色',
   system: '跟隨系統',

@@ -5,6 +5,10 @@ export default {
   appearance: 'Appearance Settings',
   themeMode: 'Theme Mode',
   themeColor: 'Theme Color',
+  defaultVisibleMenus: 'Default Visible Menus',
+  selectDefaultVisibleMenus: 'Select menus to show by default',
+  defaultVisibleMenusDesc:
+    'Selected menus appear in the header by default. Unselected menus are placed under More, and visible menus still collapse when the window narrows.',
   light: 'Light',
   dark: 'Dark',
   system: 'Follow System',

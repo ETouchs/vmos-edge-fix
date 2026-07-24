@@ -19,5 +19,28 @@ export const CONFIG_KEYS = {
   THEME_MODE: 'theme.mode',
   THEME_COLOR: 'theme.color',
   STREAM_FPS: 'stream.fps',
-  STREAM_BITRATE: 'stream.bitrate'
+  STREAM_BITRATE: 'stream.bitrate',
+  DEFAULT_VISIBLE_MENUS: 'navigation.defaultVisibleMenus'
 } as const
+
+export const NAV_MENU_KEYS = ['cloud', 'host', 'image', 'proxy', 'automation', 'aiAgent'] as const
+
+export type NavMenuKey = (typeof NAV_MENU_KEYS)[number]
+
+export const DEFAULT_VISIBLE_NAV_MENUS: NavMenuKey[] = ['cloud', 'proxy']
+
+export const parseVisibleNavMenus = (value?: string): NavMenuKey[] => {
+  if (!value) return [...DEFAULT_VISIBLE_NAV_MENUS]
+
+  try {
+    const parsed = JSON.parse(value)
+    if (!Array.isArray(parsed)) return [...DEFAULT_VISIBLE_NAV_MENUS]
+
+    const selectedMenus = new Set(
+      parsed.filter((key): key is NavMenuKey => NAV_MENU_KEYS.includes(key as NavMenuKey))
+    )
+    return NAV_MENU_KEYS.filter((key) => selectedMenus.has(key))
+  } catch {
+    return [...DEFAULT_VISIBLE_NAV_MENUS]
+  }
+}
