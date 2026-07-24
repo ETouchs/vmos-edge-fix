@@ -203,7 +203,7 @@ const handleClose = () => {
   display: flex;
   align-items: center;
   gap: 16px;
-  -webkit-app-region: no-drag;
+  -webkit-app-region: drag;
   padding-left: 10px;
   flex: 1;
   min-width: 0;

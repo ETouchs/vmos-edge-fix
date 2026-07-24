@@ -292,6 +292,7 @@ const isOverflowActive = computed(() => Boolean(activeOverflowTab.value))
   position: relative;
   white-space: nowrap;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
 }
 
 .more-tab {
