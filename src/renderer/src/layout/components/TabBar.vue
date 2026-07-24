@@ -15,6 +15,7 @@
         <el-icon :size="16">
           <More />
         </el-icon>
+        <span v-if="activeOverflowTab">{{ activeOverflowTab.label }}</span>
       </div>
       <template #dropdown>
         <el-dropdown-menu>
@@ -38,6 +39,12 @@
     >
       <svg-icon :name="tab.icon" :size="20" />
       <span>{{ tab.label }}</span>
+    </div>
+    <div ref="moreMeasureRef" class="tab-item more-tab">
+      <el-icon :size="16">
+        <More />
+      </el-icon>
+      <span v-if="activeOverflowTab">{{ activeOverflowTab.label }}</span>
     </div>
   </div>
 </template>
@@ -103,6 +110,7 @@ const handleTabClick = (key: string) => {
 
 const containerRef = ref<HTMLElement>()
 const measureContainerRef = ref<HTMLElement>()
+const moreMeasureRef = ref<HTMLElement>()
 const measureRefs: Array<HTMLElement | undefined> = []
 const configuredVisibleMenuKeys = ref<NavMenuKey[]>([...DEFAULT_VISIBLE_NAV_MENUS])
 const visibleCount = ref(configuredVisibleMenuKeys.value.length)
@@ -148,7 +156,8 @@ const computeVisible = () => {
     return true
   }
 
-  const availableWidth = containerWidth - MORE_BUTTON_WIDTH
+  const moreButtonWidth = (moreMeasureRef.value?.offsetWidth ?? MORE_BUTTON_WIDTH) + GAP
+  const availableWidth = containerWidth - moreButtonWidth
   let usedWidth = 0
   let nextVisibleCount = 0
 
@@ -243,9 +252,10 @@ const overflowTabs = computed(() => {
   const visibleKeys = new Set(visibleTabs.value.map((tab) => tab.key))
   return tabs.value.filter((tab) => !visibleKeys.has(tab.key))
 })
-const isOverflowActive = computed(() =>
-  overflowTabs.value.some((tab) => tab.key === activeTab.value)
+const activeOverflowTab = computed(() =>
+  overflowTabs.value.find((tab) => tab.key === activeTab.value)
 )
+const isOverflowActive = computed(() => Boolean(activeOverflowTab.value))
 </script>
 
 <style scoped>
