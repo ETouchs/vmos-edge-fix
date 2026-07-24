@@ -157,6 +157,8 @@ export const PROXIES_SCHEMA: TableSchema = {
     { name: 'host', type: 'TEXT', notNull: true },
     { name: 'port', type: 'INTEGER', notNull: true },
     { name: 'lastCheckStatus', type: 'TEXT' },
+    { name: 'lastCheckError', type: 'TEXT' },
+    { name: 'lastCheckTime', type: 'INTEGER' },
     { name: 'username', type: 'TEXT' },
     { name: 'password', type: 'TEXT' },
     { name: 'rawLink', type: 'TEXT' },
@@ -170,6 +172,31 @@ export const PROXIES_SCHEMA: TableSchema = {
   indexes: [
     'CREATE INDEX IF NOT EXISTS idx_proxies_name ON proxies(name)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_host ON proxies(host)'
+  ]
+}
+
+// Proxy test history 代理检测历史表结构
+export const PROXY_TEST_HISTORY_SCHEMA: TableSchema = {
+  name: 'proxy_test_history',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'taskId', type: 'TEXT', notNull: true },
+    { name: 'proxyId', type: 'TEXT', notNull: true },
+    { name: 'proxyName', type: 'TEXT', notNull: true },
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'error', type: 'TEXT' },
+    { name: 'ip', type: 'TEXT' },
+    { name: 'country', type: 'TEXT' },
+    { name: 'city', type: 'TEXT' },
+    { name: 'timezone', type: 'TEXT' },
+    { name: 'loc', type: 'TEXT' },
+    { name: 'attempts', type: 'INTEGER', defaultValue: 1 },
+    { name: 'duration', type: 'INTEGER', defaultValue: 0 },
+    { name: 'checkTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_proxy_test_history_proxy_id ON proxy_test_history(proxyId)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_test_history_check_time ON proxy_test_history(checkTime)'
   ]
 }
 
@@ -216,6 +243,7 @@ export const ALL_TABLES: TableSchema[] = [
   CONFIGS_SCHEMA,
   IMAGES_SCHEMA,
   PROXIES_SCHEMA,
+  PROXY_TEST_HISTORY_SCHEMA,
   AUTOMATION_SCRIPTS_SCHEMA,
   CUSTOM_ADIS_SCHEMA
 ]

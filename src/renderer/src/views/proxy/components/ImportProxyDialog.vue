@@ -79,6 +79,9 @@
           <div class="help-item">
             <code>socks5://host:port</code>
           </div>
+          <div class="help-item">
+            <code>host:port:username:password</code>
+          </div>
           <div class="help-note" style="padding-left: 12px; margin-top: 4px">
             {{ t('proxy.socks5Note') }}
           </div>
@@ -268,6 +271,7 @@ import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import * as XLSX from 'xlsx'
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { useI18n } from 'vue-i18n'
+import { normalizeProxyImportLine } from '../utils/proxyImportNormalizer'
 
 const { t } = useI18n()
 
@@ -347,7 +351,7 @@ const parseLines = (lines: string[]) => {
   for (const line of lines) {
     if (!line || !line.trim()) continue
     try {
-      const raw = line.trim()
+      const raw = normalizeProxyImportLine(line)
       const config = parseUri(raw)
       const payload = {
         ...convertConfigToPayload(config),

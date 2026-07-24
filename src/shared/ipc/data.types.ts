@@ -137,7 +137,26 @@ export interface Proxy {
   timezone?: string
   loc?: string
   lastCheckStatus: 'success' | 'failed' | ''
+  lastCheckError?: string
+  lastCheckTime?: number
   createTime: number
+}
+
+export interface ProxyTestHistory {
+  id: string
+  taskId: string
+  proxyId: string
+  proxyName: string
+  status: 'success' | 'failed'
+  error?: string
+  ip?: string
+  country?: string
+  city?: string
+  timezone?: string
+  loc?: string
+  attempts: number
+  duration: number
+  checkTime: number
 }
 // Events
 export const DATA_EVENTS = {

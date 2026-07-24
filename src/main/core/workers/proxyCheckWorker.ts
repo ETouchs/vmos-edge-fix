@@ -23,10 +23,9 @@ let lastCheckEndTime = 0
 // 冷却期时间（毫秒），确保前一个 SDK 完全清理
 const COOLDOWN_MS = 300
 // 最大重试次数
-const MAX_RETRIES = 2
+const MAX_RETRIES = 5
 // 可重试的错误关键词
 const RETRYABLE_ERRORS = ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'socket hang up', 'network', 'disconnected', 'TLS']
-
 
 /**
  * 获取 SDK 二进制文件路径
@@ -111,29 +110,46 @@ interface WorkerMessage {
     timeout: number
     providerType: string
     apiKey?: string
+    retryAll?: boolean
   }
 }
 
 /**
  * Worker 响应类型
  */
-interface WorkerResponse {
-  id: string
-  type: 'result' | 'error'
-  data?: {
-    success: boolean
-    data?: {
-      ip: string
-      country: string
-      providerType: string
-      timezone?: string
-      city?: string
-      loc?: string
+type WorkerResponse =
+  | {
+      id: string
+      type: 'result'
+      data: {
+        success: boolean
+        data?: {
+          ip: string
+          country: string
+          providerType: string
+          timezone?: string
+          city?: string
+          loc?: string
+        }
+        error?: string
+        attempts?: number
+        duration?: number
+      }
     }
-    error?: string
-  }
-  error?: string
-}
+  | {
+      id: string
+      type: 'progress'
+      data: {
+        attempt: number
+        maxAttempts: number
+        phase: 'testing' | 'retrying'
+      }
+    }
+  | {
+      id: string
+      type: 'error'
+      error: string
+    }
 
 /**
  * 将内部代理对象转换为 SDK 所需的配置
@@ -338,14 +354,27 @@ async function handleCheck(message: WorkerMessage): Promise<WorkerResponse> {
   await waitForCooldown()
 
   isProcessing = true
-  const { proxies, timeout, providerType, apiKey = '' } = message.data
+  const { proxies, timeout, providerType, apiKey = '', retryAll = false } = message.data
+  const checkStartTime = Date.now()
 
   let lastError: string = ''
   let result: { success: boolean; data?: any; error?: string } | null = null
+  let attempts = 0
 
   try {
     // 重试循环
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      attempts = attempt + 1
+      parentPort?.postMessage({
+        id: message.id,
+        type: 'progress',
+        data: {
+          attempt: attempts,
+          maxAttempts: MAX_RETRIES + 1,
+          phase: attempt === 0 ? 'testing' : 'retrying'
+        }
+      } satisfies WorkerResponse)
+
       if (attempt > 0) {
         console.log(`[ProxyWorker] Retry attempt ${attempt}/${MAX_RETRIES}...`)
         // 重试前等待一段时间，让之前的资源完全释放
@@ -360,13 +389,17 @@ async function handleCheck(message: WorkerMessage): Promise<WorkerResponse> {
           return {
             id: message.id,
             type: 'result',
-            data: result
+            data: {
+              ...result,
+              attempts: attempt + 1,
+              duration: Date.now() - checkStartTime
+            }
           }
         }
 
         // 检测失败，检查是否可重试
         lastError = result.error || 'Unknown error'
-        if (!isRetryableError(lastError)) {
+        if (!retryAll && !isRetryableError(lastError)) {
           // 不可重试的错误，直接返回
           console.log(`[ProxyWorker] Non-retryable error: ${lastError}`)
           break
@@ -375,7 +408,7 @@ async function handleCheck(message: WorkerMessage): Promise<WorkerResponse> {
         console.warn(`[ProxyWorker] Retryable error on attempt ${attempt}: ${lastError}`)
       } catch (error: any) {
         lastError = error?.message || String(error)
-        if (!isRetryableError(lastError)) {
+        if (!retryAll && !isRetryableError(lastError)) {
           console.log(`[ProxyWorker] Non-retryable exception: ${lastError}`)
           break
         }
@@ -389,7 +422,9 @@ async function handleCheck(message: WorkerMessage): Promise<WorkerResponse> {
       type: 'result',
       data: {
         success: false,
-        error: lastError
+        error: lastError,
+        attempts,
+        duration: Date.now() - checkStartTime
       }
     }
   } finally {

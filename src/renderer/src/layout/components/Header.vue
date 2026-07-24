@@ -205,6 +205,8 @@ const handleClose = () => {
   gap: 16px;
   -webkit-app-region: no-drag;
   padding-left: 10px;
+  flex: 1;
+  min-width: 0;
 }
 
 .logo {
@@ -238,6 +240,7 @@ const handleClose = () => {
   align-items: center;
   gap: 12px;
   -webkit-app-region: no-drag;
+  flex-shrink: 0;
 }
 
 .header-tool-item {

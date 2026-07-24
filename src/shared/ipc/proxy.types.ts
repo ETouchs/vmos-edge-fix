@@ -16,5 +16,33 @@ export const PROXY_EVENTS = {
   // 删除代理
   DELETE_PROXY: 'PROXY:DELETE_PROXY',
   // 检查代理有效性
-  CHECK_PROXY: 'PROXY:CHECK_PROXY'
+  CHECK_PROXY: 'PROXY:CHECK_PROXY',
+  // 批量检查代理有效性
+  BATCH_CHECK_PROXY: 'PROXY:BATCH_CHECK_PROXY',
+  // 批量检查进度
+  BATCH_CHECK_PROGRESS: 'PROXY:BATCH_CHECK_PROGRESS',
+  // 获取代理检查历史
+  GET_CHECK_HISTORY: 'PROXY:GET_CHECK_HISTORY'
+}
+
+export interface ProxyBatchCheckProgress {
+  taskId: string
+  total: number
+  completed: number
+  success: number
+  failed: number
+  currentProxyName?: string
+  currentStatus?: 'success' | 'failed'
+  currentError?: string
+  currentPhase?: 'testing' | 'retrying'
+  currentAttempt?: number
+  maxAttempts?: number
+  finished: boolean
+}
+
+export interface ProxyBatchCheckResult {
+  taskId: string
+  total: number
+  success: number
+  failed: number
 }

@@ -27,6 +27,16 @@
           />
         </el-form-item>
         <el-form-item class="form-item-actions">
+          <el-button
+            type="warning"
+            plain
+            :loading="batchTesting"
+            :disabled="filteredProxies.length === 0"
+            @click="handleBatchTest"
+          >
+            <el-icon class="el-icon--left"><Connection /></el-icon>
+            {{ selection.length ? t('proxy.testSelected') : t('proxy.testAll') }}
+          </el-button>
           <el-button type="primary" :loading="loading" @click="handleSearch">
             <el-icon class="el-icon--left"><Search /></el-icon>
             {{ t('common.search') }}
@@ -86,18 +96,31 @@
     <ProxyDialog ref="proxyDialogRef" @success="handleProxyDialogSuccess" />
     <ImportProxyDialog ref="importDialogRef" @success="handleImportDialogSuccess" />
     <ImportProxySourceDialog ref="importSourceDialogRef" @imported="handleImportDialogSuccess" />
+    <ProxyBatchTestDialog ref="batchTestDialogRef" />
+    <ProxyTestHistoryDialog ref="testHistoryDialogRef" />
   </div>
 </template>
 
 <script setup lang="tsx">
 defineOptions({ name: 'Proxy' })
 import { ref, computed, reactive, onMounted } from 'vue'
-import { Plus, Search, Refresh, Delete, Edit, ArrowDown } from '@element-plus/icons-vue'
+import {
+  Plus,
+  Search,
+  Refresh,
+  Delete,
+  Edit,
+  ArrowDown,
+  Clock,
+  Connection
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElForm, ElButton, ElTag, TableV2FixedDir } from 'element-plus'
 import VmosTable from '@renderer/components/table/index.vue'
 import ProxyDialog from './components/ProxyDialog.vue'
 import ImportProxyDialog from './components/ImportProxyDialog.vue'
 import ImportProxySourceDialog from './components/ImportProxySourceDialog.vue'
+import ProxyBatchTestDialog from './components/ProxyBatchTestDialog.vue'
+import ProxyTestHistoryDialog from './components/ProxyTestHistoryDialog.vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import type { Proxy } from '@shared/ipc/data.types'
@@ -110,6 +133,8 @@ const loading = ref(false)
 const proxyDialogRef = ref<InstanceType<typeof ProxyDialog>>()
 const importDialogRef = ref<InstanceType<typeof ImportProxyDialog>>()
 const importSourceDialogRef = ref<InstanceType<typeof ImportProxySourceDialog>>()
+const batchTestDialogRef = ref<InstanceType<typeof ProxyBatchTestDialog>>()
+const testHistoryDialogRef = ref<InstanceType<typeof ProxyTestHistoryDialog>>()
 const searchFormRef = ref<InstanceType<typeof ElForm>>()
 const searchForm = reactive({
   name: '',
@@ -119,6 +144,7 @@ const searchForm = reactive({
 const proxyList = ref<Proxy[]>([])
 const selection = ref<Proxy[]>([])
 const deleteLoading = ref(false)
+const batchTesting = ref(false)
 
 // ==========================================
 // 计算属性
@@ -193,13 +219,20 @@ const columns = computed(() => [
     key: 'lastCheckStatus',
     dataKey: 'lastCheckStatus',
     title: t('proxy.columnLastCheckStatus'),
-    width: 150,
+    width: 220,
     flexGrow: 1,
-    cellRenderer: ({ cellData }) =>
+    cellRenderer: ({ cellData, rowData }) =>
       cellData ? (
-        <ElTag effect="light" type={cellData === 'success' ? 'success' : 'danger'} round>
-          {cellData === 'success' ? t('proxy.statusNormal') : t('proxy.statusAbnormal')}
-        </ElTag>
+        <div class="check-status">
+          <ElTag effect="light" type={cellData === 'success' ? 'success' : 'danger'} round>
+            {cellData === 'success' ? t('proxy.statusNormal') : t('proxy.statusAbnormal')}
+          </ElTag>
+          {cellData === 'failed' && rowData.lastCheckError ? (
+            <span class="check-error" title={rowData.lastCheckError}>
+              {rowData.lastCheckError}
+            </span>
+          ) : null}
+        </div>
       ) : (
         '-'
       )
@@ -223,12 +256,21 @@ const columns = computed(() => [
   {
     key: 'action',
     title: t('proxy.columnAction'),
-    width: 200,
+    width: 290,
     flexGrow: 1,
     fixed: TableV2FixedDir.RIGHT,
     align: 'center' as const,
     cellRenderer: ({ rowData }) => (
       <div style="display: flex; justify-content: center;">
+        <ElButton
+          type="info"
+          size="small"
+          icon={Clock}
+          plain
+          onClick={() => handleTestHistory(rowData)}
+        >
+          {t('proxy.testHistory')}
+        </ElButton>
         <ElButton type="primary" size="small" icon={Edit} plain onClick={() => handleEdit(rowData)}>
           {t('common.edit')}
         </ElButton>
@@ -356,6 +398,43 @@ const handleBatchDelete = () => {
 
 const handleSelectionChange = (val: Proxy[]) => {
   selection.value = val
+}
+
+const handleBatchTest = async () => {
+  if (batchTesting.value) return
+
+  const targets = selection.value.length ? selection.value : filteredProxies.value
+  if (!targets.length) {
+    ElMessage.warning(t('proxy.noProxyToTest'))
+    return
+  }
+
+  const taskId = crypto.randomUUID()
+  batchTestDialogRef.value?.init(taskId, targets.length)
+  batchTesting.value = true
+
+  try {
+    const res = await ipc.invoke(PROXY_EVENTS.BATCH_CHECK_PROXY, {
+      taskId,
+      proxyIds: targets.map((proxy) => proxy.id)
+    })
+    if (!res.success) {
+      const error = res.error || t('proxy.batchTestFailed')
+      batchTestDialogRef.value?.finishWithError(error)
+      ElMessage.error(error)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : t('proxy.batchTestFailed')
+    batchTestDialogRef.value?.finishWithError(message)
+    ElMessage.error(message)
+  } finally {
+    batchTesting.value = false
+    await loadProxies()
+  }
+}
+
+const handleTestHistory = (proxy: Proxy) => {
+  testHistoryDialogRef.value?.init(proxy)
 }
 
 /**
@@ -589,6 +668,23 @@ onMounted(async () => {
   flex-direction: column;
 }
 .proxy-table {
+  :deep(.check-status) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  :deep(.check-error) {
+    width: 100%;
+    overflow: hidden;
+    color: var(--el-color-danger);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   :deep(.proxy-info) {
     display: flex;
     flex-direction: column;

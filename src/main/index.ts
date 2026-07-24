@@ -93,7 +93,7 @@ function initDefaultConfigs(): void {
     configManager.initDefaults({
       [CONFIG_KEYS.IMAGE_STORAGE_PATH]: imagesDir,
       [CONFIG_KEYS.MAX_DISPLAY_SIDE]: '600',
-      [CONFIG_KEYS.PROXY_CHECK_TIMEOUT]: '10000',
+      [CONFIG_KEYS.PROXY_CHECK_TIMEOUT]: '5000',
       [CONFIG_KEYS.PROXY_CHECK_API_KEY]: '',
       [CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE]: 'ipmap',
       [CONFIG_KEYS.SCREENSHOT_STORAGE_PATH]: screenshotStoragePath,

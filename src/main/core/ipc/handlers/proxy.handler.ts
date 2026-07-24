@@ -1,12 +1,27 @@
 import { handle } from '../IpcBus'
-import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
+import { PROXY_EVENTS, type ProxyBatchCheckResult } from '@shared/ipc/proxy.types'
 import { logger } from '../../logger'
-import { proxyManager } from '../../store/managers'
-import type { Proxy } from '@shared/ipc/data.types'
+import { configManager, proxyManager } from '../../store/managers'
+import type { Proxy, ProxyTestHistory } from '@shared/ipc/data.types'
 import { isAxiosError } from '@shared/api/request'
 import { dialog } from 'electron'
 import fs from 'fs'
 import { formatTime } from '@shared/api'
+import { SQLiteDB } from '../../db/SQLiteDB'
+import { ProxyBatchTestService } from '../../store/modules/ProxyBatchTestService'
+
+let batchTestService: ProxyBatchTestService | undefined
+
+function getBatchTestService(): ProxyBatchTestService {
+  if (!batchTestService) {
+    batchTestService = new ProxyBatchTestService(
+      proxyManager,
+      configManager,
+      SQLiteDB.getInstance()
+    )
+  }
+  return batchTestService
+}
 
 /**
  * 处理错误，只返回错误信息，不打印日志（日志已在 manager 层打印）
@@ -195,6 +210,31 @@ export function registerProxyHandlers() {
           success: true,
           data: result
         }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ taskId: string; proxyIds: string[] }, ProxyBatchCheckResult>(
+    PROXY_EVENTS.BATCH_CHECK_PROXY,
+    async ({ taskId, proxyIds }) => {
+      logger.info(`[ProxyHandler] BATCH_CHECK_PROXY request: count=${proxyIds.length}`)
+      try {
+        const result = await getBatchTestService().run(taskId, proxyIds)
+        return { success: true, data: result }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ proxyId: string; limit?: number }, ProxyTestHistory[]>(
+    PROXY_EVENTS.GET_CHECK_HISTORY,
+    async ({ proxyId, limit }) => {
+      try {
+        const history = getBatchTestService().getHistory(proxyId, limit)
+        return { success: true, data: history }
       } catch (error) {
         return handleError(error)
       }
