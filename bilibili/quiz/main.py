@@ -23,6 +23,7 @@ from bilibili.quiz.helper import (  # noqa: E402
     load_config,
     quiz_payload,
     random_click_point,
+    wait_random_interval,
 )
 from common_helper import create_ocr_engine, png_size, run_ocr  # noqa: E402
 from vmos_helper import (  # noqa: E402
@@ -58,7 +59,8 @@ def run(config: QuizConfig) -> int:
     logging.info(
         "启动答题任务：dry_run=%s once=%s skip_navigation=%s "
         "interval_range=%.1f-%.1f min_ocr_score=%.3f "
-        "min_model_confidence=%.3f max_questions=%d",
+        "min_model_confidence=%.3f max_questions=%d "
+        "retry_interval_range=%.1f-%.1f",
         config.execution.dry_run,
         config.execution.once,
         config.navigation.skip,
@@ -67,6 +69,8 @@ def run(config: QuizConfig) -> int:
         config.ocr.min_score,
         config.model.min_confidence,
         config.execution.max_questions,
+        config.execution.retry_interval_range[0],
+        config.execution.retry_interval_range[1],
     )
 
     # dry_run 模式不初始化模型客户端，确保只执行截图和 OCR。
@@ -96,7 +100,8 @@ def run(config: QuizConfig) -> int:
     last_answered_question: str | None = None
     captcha_active = False
     while True:
-        # 首轮立即识别；后续轮次的随机等待只发生在上一次答案点击成功之后。
+        # 首轮立即识别；后续等待均由上一轮的成功、失败或跳过分支显式触发，
+        # 循环入口不统一休眠，便于从日志判断真实等待原因。
         logging.info("开始获取设备截图并识别当前页面")
         try:
             image = device.screenshot_png()
@@ -128,6 +133,11 @@ def run(config: QuizConfig) -> int:
                         answered_count,
                     )
                     return 0
+                wait_random_interval(
+                    config.execution.retry_interval_range,
+                    "检测到验证码页面，等待后重新识别",
+                    answered_count,
+                )
                 continue
             captcha_active = False
             question_lines, options = extract_quiz(
@@ -147,6 +157,11 @@ def run(config: QuizConfig) -> int:
                     answered_count,
                 )
                 return 1
+            wait_random_interval(
+                config.execution.retry_interval_range,
+                "题目识别失败，等待后重新截图",
+                answered_count,
+            )
             continue
 
         question = quiz["question"]
@@ -159,6 +174,11 @@ def run(config: QuizConfig) -> int:
                     answered_count,
                 )
                 return 0
+            wait_random_interval(
+                config.execution.retry_interval_range,
+                "页面仍是上一题，等待后重新识别",
+                answered_count,
+            )
             continue
 
         if config.execution.dry_run:
@@ -171,6 +191,11 @@ def run(config: QuizConfig) -> int:
                     answered_count,
                 )
                 return 0
+            wait_random_interval(
+                config.execution.retry_interval_range,
+                "dry_run 已跳过模型和点击，等待后继续识别",
+                answered_count,
+            )
             continue
 
         assert model is not None
@@ -194,6 +219,11 @@ def run(config: QuizConfig) -> int:
                         answered_count,
                     )
                     return 1
+                wait_random_interval(
+                    config.execution.retry_interval_range,
+                    "模型置信度不足，等待后重新评估当前页面",
+                    answered_count,
+                )
                 continue
 
             selected = options[answer.answer_index]
@@ -231,17 +261,11 @@ def run(config: QuizConfig) -> int:
                 )
                 return 0
 
-            interval_min, interval_max = config.ocr.interval_range
-            wait_seconds = random.uniform(interval_min, interval_max)
-            logging.info(
-                "答案点击成功，触发下一题等待：range=%.1f-%.1f "
-                "wait_seconds=%.3f answered_count=%d",
-                interval_min,
-                interval_max,
-                wait_seconds,
+            wait_random_interval(
+                config.ocr.interval_range,
+                "答案点击成功，等待后识别下一题",
                 answered_count,
             )
-            time.sleep(wait_seconds)
         except RuntimeError as exc:
             logging.error("模型选择或点击失败，本题未点击：%s", exc)
             if config.execution.once:
@@ -250,6 +274,11 @@ def run(config: QuizConfig) -> int:
                     answered_count,
                 )
                 return 1
+            wait_random_interval(
+                config.execution.retry_interval_range,
+                "模型选择或点击失败，等待后重新处理",
+                answered_count,
+            )
             continue
 
 

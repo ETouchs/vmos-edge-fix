@@ -44,9 +44,10 @@
 7. YAML 的加载、环境变量占位符展开、字段类型和取值范围校验放在任务内部
    `helper/config.py`；`main.py` 只读取经过校验的配置对象。配置中允许使用
    `${ENV_NAME}` 引用环境变量。
-8. 连续操作的等待区间使用 YAML 字段 `interval_range`，格式为
-   `"最小秒数,最大秒数"`。答题任务首次立即识别，只在答案点击成功且任务仍需继续时
-   随机等待；不得在每轮循环开始前固定休眠。
+8. 等待区间使用 `"最小秒数,最大秒数"` 格式。答题任务首次立即识别；答案点击
+   成功且任务仍需继续时使用 `ocr.interval_range`，验证码、识别失败、页面未翻题、
+   dry-run、低置信度或接口异常后使用 `execution.retry_interval_range`。等待必须
+   放在具体条件分支之后并记录触发原因，不得在循环开头统一休眠，也不得无间隔重试。
 
 ## 注释与可审查性
 
@@ -89,6 +90,9 @@
 - VMOS 局域网请求不得继承系统 HTTP/HTTPS 代理。
 - 自动点击前必须校验识别结果、坐标边界和必要的置信度；识别失败时记录原因并跳过，
   不盲点。
+- 页面导航必须按目标状态实现幂等判断。例如底部标签节点已经
+  `selected=true` 时，应记录“目标状态已满足”并跳过重复点击，不能因为 VMOS
+  返回 `action_performed=false` 而误报节点不存在或中断任务。
 - 验证码等高风险页面默认只识别和记录，不自动操作，除非任务明确实现并验证了对应
   流程。
 
@@ -96,6 +100,10 @@
 
 - VMOS Control API 的通用响应必须校验顶层为 JSON 对象且 `code == 200`；错误信息
   应包含接口路径、状态码、`msg` 和 `request_id`（若存在）。
+- `/accessibility/node` 的文档字段是 `action_performed`，但实际 VMOS 版本还可能
+  使用 `action_success` 表示动作结果；封装必须兼容两者，并在 DEBUG/成功日志中
+  同时记录字段值和 `request_id`。只有其中一个明确为 `true` 才能判定动作成功，
+  不得仅根据节点非空推定点击成功。
 - 路径和字段名以 `docs/api/vmos-control-api.txt` 为准。当前项目用到的主要接口：
   `POST /activity/start_activity`、`POST /accessibility/node`、
   `POST /input/click`、`GET /screenshot/format`。
@@ -108,7 +116,9 @@
 ## 依赖与运行
 
 - Python 版本要求 3.10 及以上。
-- 第三方依赖统一记录在根目录 `requirements.txt`。
+- 第三方依赖统一记录在根目录 `requirements.txt`；整理已验证可用的旧脚本时必须
+  保留已有最低版本约束，新增依赖也应声明经过验证的最低版本，避免新环境安装到不兼容
+  版本。
 - 运行任务前先编辑对应的 `config.yaml`，再从仓库根目录直接执行
   `python3 bilibili/quiz/main.py`，不附加命令行参数。
 - 导入第三方重型或可选依赖时，尽量延迟到实际使用位置，并在缺失时给出明确安装

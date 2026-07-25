@@ -120,8 +120,18 @@ class ControlApiClient:
             {"package_name": package_name, "class_name": class_name},
         )
 
-    def click_text(self, text: str, wait_timeout: int) -> None:
-        """按文本查找无障碍节点并点击，必要时尝试可点击父节点。"""
+    def click_text(
+        self,
+        text: str,
+        wait_timeout: int,
+        accept_selected: bool = False,
+    ) -> None:
+        """按文本查找并点击节点，可将已选中的导航节点视为成功。
+
+        VMOS 不同版本分别使用 ``action_performed`` 或 ``action_success`` 表示
+        动作结果，两者任一明确为 ``true`` 才视为点击成功。``accept_selected``
+        适用于底部标签等幂等导航：节点已经 ``selected=true`` 时无需重复点击。
+        """
         text_pattern = f"{re.escape(text)}.*"
         selectors = (
             {"text": text},
@@ -129,6 +139,7 @@ class ControlApiClient:
             {"name": text_pattern, "clickable": True},
         )
         last_problem = "无障碍节点匹配为空"
+        matched_node = False
         for index, selector in enumerate(selectors):
             # 首次按精确文本等待较长时间；后续选择器只作快速兼容回退。
             result = self.post(
@@ -142,24 +153,59 @@ class ControlApiClient:
             )
             data = result.get("data")
             if not isinstance(data, dict):
-                last_problem = "接口没有返回节点数据"
+                reason = "接口没有返回节点数据"
+                if not matched_node:
+                    last_problem = reason
                 LOGGER.debug(
                     "无障碍选择器未完成点击：text=%s selector=%s reason=%s",
                     text,
                     selector,
-                    last_problem,
+                    reason,
                 )
                 continue
-            if not data.get("nodes"):
-                last_problem = "无障碍节点匹配为空"
+            nodes = data.get("nodes")
+            if not isinstance(nodes, list) or not nodes:
+                reason = "无障碍节点匹配为空"
+                if not matched_node:
+                    last_problem = reason
                 LOGGER.debug(
                     "无障碍选择器未完成点击：text=%s selector=%s reason=%s",
                     text,
                     selector,
-                    last_problem,
+                    reason,
                 )
                 continue
-            if data.get("action_performed") is not True:
+            matched_node = True
+            LOGGER.debug(
+                "无障碍节点动作响应：text=%s selector=%s "
+                "success=%r action_performed=%r action_success=%r nodes=%s",
+                text,
+                selector,
+                data.get("success"),
+                data.get("action_performed"),
+                data.get("action_success"),
+                nodes,
+            )
+            action_performed = data.get("action_performed")
+            action_success = data.get("action_success")
+            if action_performed is not True and action_success is not True:
+                # App 可能恢复到上次选中的导航标签。此时 VMOS 能找到节点，但重复
+                # click 可能返回 false；调用方允许时，selected=true 即证明目标
+                # 状态已经满足。
+                selected_nodes = [
+                    node
+                    for node in nodes
+                    if isinstance(node, dict) and node.get("selected") is True
+                ]
+                if accept_selected and selected_nodes:
+                    LOGGER.info(
+                        "目标节点已处于选中状态，触发幂等导航跳过重复点击："
+                        "text=%s selector_type=%s selected_count=%d",
+                        text,
+                        next(iter(selector)),
+                        len(selected_nodes),
+                    )
+                    return
                 last_problem = "节点存在但点击动作未执行"
                 LOGGER.debug(
                     "无障碍选择器未完成点击：text=%s selector=%s reason=%s",
@@ -169,11 +215,19 @@ class ControlApiClient:
                 )
                 continue
             LOGGER.info(
-                "无障碍文本点击成功：text=%s selector_type=%s",
+                "无障碍文本点击成功：text=%s selector_type=%s "
+                "action_performed=%r action_success=%r request_id=%s",
                 text,
                 next(iter(selector)),
+                action_performed,
+                action_success,
+                result.get("request_id"),
             )
             return
+        if matched_node:
+            raise RuntimeError(
+                f"找到了“{text}”节点，但无法完成点击：{last_problem}"
+            )
         raise RuntimeError(f"未找到“{text}”：{last_problem}")
 
     def click(self, x: int, y: int) -> None:

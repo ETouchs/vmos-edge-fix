@@ -31,6 +31,12 @@ class BilibiliApp:
         )
 
     def click_text(self, text: str, wait_timeout: int) -> None:
-        """点击 B 站当前页面中的指定文本节点。"""
+        """执行 B 站页面导航，目标节点已选中时直接视为导航完成。"""
         LOGGER.info("查找并点击 B 站文本节点：text=%s", text)
-        self.device.click_text(text, wait_timeout)
+        # B 站会恢复上次停留的底部标签；已选中即表示导航目标满足，不应因重复
+        # click 返回 false 而中断整个任务。
+        self.device.click_text(
+            text,
+            wait_timeout,
+            accept_selected=True,
+        )

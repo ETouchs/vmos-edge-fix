@@ -3,7 +3,7 @@
 # http://{device_host}:18182/android_api/v2/{device_id}
 device:
   # VMOS Edge 中显示的云机 ID，用于定位具体 Android 云机。
-  device_id: "EDGEFPP7VJZC3UYW"
+  device_id: "EDGE1ZGYUPF9T3K0"
   # 运行 VMOS Edge 的主机 IP 或主机名；IPv6 地址无需手工添加方括号。
   device_host: "2409:8a20:862:2471:1665:5ff6:28cc:ff8"
   # 单次 VMOS HTTP 请求的超时时间，单位为秒。
@@ -60,9 +60,13 @@ execution:
   # 固定随机数种子，用于复现等待秒数和点击偏移序列；
   # null 表示每次运行使用不同随机序列，实际运行通常保持 null。
   random_seed: null
+  # 验证码、OCR 失败、页面未翻题、dry-run、低置信度或接口异常后，
+  # 在重新截图或重试模型前随机等待。格式为“最小秒数,最大秒数”。
+  # 该配置不影响答案点击成功后的等待，后者仍由 ocr.interval_range 控制。
+  retry_interval_range: "5,8"
 
 # 日志输出。
 logging:
   # 可选 DEBUG、INFO、WARNING、ERROR；DEBUG 会额外输出接口参数、
   # OCR 摘要、选择器回退和验证码识别明细。
-  level: "INFO"
+  level: "DEBUG"

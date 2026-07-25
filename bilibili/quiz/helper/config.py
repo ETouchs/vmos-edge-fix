@@ -66,6 +66,7 @@ class ExecutionConfig:
     once: bool
     max_questions: int
     random_seed: int | None
+    retry_interval_range: tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -278,13 +279,24 @@ def load_config(path: Path) -> QuizConfig:
     _check_keys(
         execution_data,
         "execution",
-        {"dry_run", "once", "max_questions", "random_seed"},
+        {
+            "dry_run",
+            "once",
+            "max_questions",
+            "random_seed",
+            "retry_interval_range",
+        },
     )
     execution = ExecutionConfig(
         dry_run=_bool(execution_data, "dry_run", "execution"),
         once=_bool(execution_data, "once", "execution"),
         max_questions=_int(execution_data, "max_questions", "execution"),
         random_seed=_optional_int(execution_data, "random_seed", "execution"),
+        retry_interval_range=_number_pair(
+            execution_data,
+            "retry_interval_range",
+            "execution",
+        ),
     )
 
     logging_data = _mapping(root["logging"], "logging")
@@ -332,6 +344,15 @@ def load_config(path: Path) -> QuizConfig:
         raise RuntimeError("配置项 click.jitter 不能小于 0")
     if execution.max_questions < 0:
         raise RuntimeError("配置项 execution.max_questions 不能小于 0")
+    retry_min, retry_max = execution.retry_interval_range
+    if retry_min <= 0:
+        raise RuntimeError(
+            "配置项 execution.retry_interval_range 的最小值必须大于 0"
+        )
+    if retry_max < retry_min:
+        raise RuntimeError(
+            "配置项 execution.retry_interval_range 的最大值不能小于最小值"
+        )
     if logging_config.level not in LOG_LEVELS:
         raise RuntimeError(
             f"配置项 logging.level 必须是 {sorted(LOG_LEVELS)} 之一"

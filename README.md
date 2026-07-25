@@ -62,5 +62,7 @@ VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云
 
 `ocr.interval_range` 使用 `"最小秒数,最大秒数"` 格式，例如 `"5,8"`。脚本首次
 立即识别；成功点击答案且任务需要继续时，才会在该范围内随机等待，然后识别下一题。
+验证码、识别失败、页面未翻题、dry-run、低置信度或接口异常等可恢复分支使用
+`execution.retry_interval_range` 等待后重试，避免无间隔请求设备或模型。
 
 验证码页面当前只记录 OCR 上下文，不会自动识别或点击。
