@@ -45,7 +45,11 @@ export DASHSCOPE_API_KEY="your-api-key"
 python3 bilibili/quiz/main.py
 ```
 
-需要只截图、OCR，不调用模型也不点击时，修改 `config.yaml`：
+脚本始终先按包名启动 B 站，不指定具体 Activity；启动后会用 OCR 判断当前是否已在
+答题流程。若命中“第 X/Y 题”或验证码页面特征，会直接进入处理循环，不再重复点击
+“我的”和“挑战转正答题”。
+
+需要只截图、OCR，不调用模型也不点击答案时，修改 `config.yaml`：
 
 ```yaml
 navigation:
@@ -55,6 +59,8 @@ execution:
   dry_run: true
   once: true
 ```
+
+`navigation.skip: true` 只会跳过未处于答题页时的导航点击，不会跳过按包名启动 B 站。
 
 需要审查接口选择器回退、OCR 行数等细节时，将 `logging.level` 改为 `DEBUG`。
 VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云机外 HTTP

@@ -12,11 +12,33 @@ from common_helper.image_ocr import OcrLine
 
 
 LOGGER = logging.getLogger(__name__)
+CAPTCHA_TRIGGER_TEXT = "请在下图依次点击"
 QUESTION_MARK_RE = re.compile(r"[?？]\s*$")
 QUESTION_INDEX_RE = re.compile(r"第\s*\d+\s*/\s*\d+\s*题")
 IGNORED_OPTION_RE = re.compile(
     r"(当前得分|得分超过|规则说明|使用邀请码|小电视校长|^\d+\s*分$)"
 )
+
+
+def detect_quiz_page(lines: list[OcrLine]) -> str | None:
+    """判断 OCR 结果是否属于正在进行的转正答题流程。
+
+    返回命中的页面特征文字；没有命中时返回 ``None``。正常题目使用稳定的
+    “第 X/Y 题”题号标记判断，验证码也属于答题流程，必须避免从该页面重复执行
+    “我的 -> 挑战转正答题”导航。
+    """
+    for line in lines:
+        if QUESTION_INDEX_RE.search(line.text):
+            LOGGER.debug("答题页面判断命中题号标记：text=%s", line.text)
+            return line.text
+        if CAPTCHA_TRIGGER_TEXT in line.text:
+            LOGGER.debug("答题页面判断命中验证码标记：text=%s", line.text)
+            return line.text
+    LOGGER.debug(
+        "答题页面判断未命中特征：ocr_lines=%d expected=题号或验证码标记",
+        len(lines),
+    )
+    return None
 
 
 def extract_quiz(

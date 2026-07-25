@@ -16,8 +16,10 @@ if __package__ in (None, ""):
 
 from bilibili.helper import BilibiliApp  # noqa: E402
 from bilibili.quiz.helper import (  # noqa: E402
+    CAPTCHA_TRIGGER_TEXT,
     QuizAnswerModel,
     QuizConfig,
+    detect_quiz_page,
     extract_quiz,
     handle_captcha,
     load_config,
@@ -33,17 +35,62 @@ from vmos_helper import (  # noqa: E402
 
 
 CONFIG_PATH = Path(__file__).with_name("config.yaml")
-CAPTCHA_TRIGGER_TEXT = "请在下图依次点击"
 
 
 def navigate_to_quiz(
     app: BilibiliApp,
+    device: ControlApiClient,
     config: QuizConfig,
+    ocr_engine: object,
 ) -> None:
-    """启动 B 站并通过无障碍文本节点进入转正答题页面。"""
+    """启动 B 站，确认当前页面后按需进入转正答题页面。
+
+    启动后先截图识别页面状态。只有确认当前不在答题流程且未配置手工跳过导航时，
+    才点击“我的”和“挑战转正答题”，避免应用恢复答题页后被重复导航打断。
+    """
     app.start()
     time.sleep(config.navigation.delay)
 
+    logging.info("B 站启动完成，开始判断当前是否已处于答题页面")
+    try:
+        image = device.screenshot_png()
+        lines = run_ocr(image, config.ocr.min_score, engine=ocr_engine)
+    except Exception as exc:
+        # 页面状态无法确认时禁止继续盲目点击，否则可能把正在答题但暂时截图失败的
+        # 页面切走。抛出带阶段信息的异常，由入口统一结束任务。
+        logging.error(
+            "启动后答题页面判断失败；为避免重复导航，本次不点击“我的”和"
+            "“挑战转正答题”：stage=startup_page_detection error=%s",
+            exc,
+        )
+        raise RuntimeError(
+            f"无法确认启动后的 B 站页面状态，已停止自动导航：{exc}"
+        ) from exc
+    page_marker = detect_quiz_page(lines)
+    logging.debug(
+        "启动后页面判断完成：ocr_lines=%d texts=%s",
+        len(lines),
+        [line.text for line in lines],
+    )
+    if page_marker is not None:
+        logging.info(
+            "触发答题页面幂等条件：marker=%s；"
+            "因此跳过“我的”和“挑战转正答题”点击",
+            page_marker,
+        )
+        return
+
+    if config.navigation.skip:
+        logging.warning(
+            "启动后未识别到答题页面特征，但 navigation.skip=true；"
+            "因此按配置跳过“我的”和“挑战转正答题”点击"
+        )
+        return
+
+    logging.info(
+        "启动后未识别到答题页面特征，开始执行页面导航："
+        "我的 -> 挑战转正答题"
+    )
     app.click_text("我的", config.navigation.node_wait_timeout)
     time.sleep(config.navigation.delay)
 
@@ -93,8 +140,7 @@ def run(config: QuizConfig) -> int:
     logging.info("VMOS 设备客户端已初始化：base_url=%s", device_base_url)
     ocr_engine = create_ocr_engine()
     logging.info("OCR 引擎已初始化")
-    if not config.navigation.skip:
-        navigate_to_quiz(app, config)
+    navigate_to_quiz(app, device, config, ocr_engine)
 
     answered_count = 0
     last_answered_question: str | None = None

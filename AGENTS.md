@@ -48,6 +48,10 @@
    成功且任务仍需继续时使用 `ocr.interval_range`，验证码、识别失败、页面未翻题、
    dry-run、低置信度或接口异常后使用 `execution.retry_interval_range`。等待必须
    放在具体条件分支之后并记录触发原因，不得在循环开头统一休眠，也不得无间隔重试。
+9. 启动 App 时优先使用只传包名的 `POST /activity/start`，需要明确跳转特定
+   Activity 时才使用 `/activity/start_activity`。可能恢复已有页面的任务必须先
+   判断目标页面状态，再决定是否点击导航入口，不能用固定 Activity 或无条件导航
+   打断正在进行的业务页面。
 
 ## 注释与可审查性
 
@@ -93,6 +97,8 @@
 - 页面导航必须按目标状态实现幂等判断。例如底部标签节点已经
   `selected=true` 时，应记录“目标状态已满足”并跳过重复点击，不能因为 VMOS
   返回 `action_performed=false` 而误报节点不存在或中断任务。
+- 答题等可恢复页面在启动 App 后必须先识别稳定页面特征；已处于题目或验证码页面时
+  直接进入处理循环，并记录命中的判断特征，不得重复点击 App 内导航入口。
 - 验证码等高风险页面默认只识别和记录，不自动操作，除非任务明确实现并验证了对应
   流程。
 
@@ -105,7 +111,8 @@
   同时记录字段值和 `request_id`。只有其中一个明确为 `true` 才能判定动作成功，
   不得仅根据节点非空推定点击成功。
 - 路径和字段名以 `docs/api/vmos-control-api.txt` 为准。当前项目用到的主要接口：
-  `POST /activity/start_activity`、`POST /accessibility/node`、
+  `POST /activity/start`、`POST /activity/start_activity`、
+  `POST /accessibility/node`、
   `POST /input/click`、`GET /screenshot/format`。
 - 云机外调用地址固定由 `vmos_helper` 根据 `device_host` 和 `device_id` 按文档格式
   `http://{主机IP}:18182/android_api/v2/{云机ID}` 构造；任务 YAML 不提供完整

@@ -113,6 +113,15 @@ class ControlApiClient:
         )
         return result
 
+    def start_app(self, package_name: str) -> None:
+        """按包名启动应用，不指定具体 Activity。
+
+        使用 ``docs/api/vmos-control-api.txt`` 中的 ``POST /activity/start``。
+        Android 会按应用启动入口或已有任务栈恢复页面，适合需要保留 App 当前页面
+        状态的自动化任务。
+        """
+        self.post("/activity/start", {"package_name": package_name})
+
     def start_activity(self, package_name: str, class_name: str) -> None:
         """启动指定 Android Activity。"""
         self.post(
