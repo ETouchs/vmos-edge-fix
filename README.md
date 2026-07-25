@@ -1,0 +1,66 @@
+# VMOS Scripts
+
+用于通过 VMOS Edge Control API 辅助操作 Android 应用的 Python 脚本集合。
+
+## 目录
+
+```text
+.
+├── docs/api/                 # VMOS 接口文档
+├── vmos_helper/              # VMOS 接口调用封装
+├── common_helper/            # 跨应用公共能力
+└── bilibili/
+    ├── helper/               # 多个 B 站任务共用的基础封装
+    └── quiz/
+        ├── helper/           # 仅供转正答题任务使用
+        ├── config.yaml       # 转正答题全部运行配置
+        └── main.py           # 转正答题唯一入口
+```
+
+详细的放置规则和开发约束见 [AGENTS.md](AGENTS.md)。
+
+## 安装
+
+建议使用 Python 3.10 及以上版本和独立虚拟环境：
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+## 配置
+
+所有运行参数都在
+[`bilibili/quiz/config.yaml`](bilibili/quiz/config.yaml) 中维护，脚本不接收命令行
+参数。配置按设备、页面导航、OCR、模型、点击、执行方式和日志分组。
+
+`model.api_key` 支持 `${环境变量名}` 写法。默认配置使用：
+
+```bash
+export DASHSCOPE_API_KEY="your-api-key"
+```
+
+## 运行答题脚本
+
+```bash
+python3 bilibili/quiz/main.py
+```
+
+需要只截图、OCR，不调用模型也不点击时，修改 `config.yaml`：
+
+```yaml
+navigation:
+  skip: true
+
+execution:
+  dry_run: true
+  once: true
+```
+
+需要审查接口选择器回退、OCR 行数等细节时，将 `logging.level` 改为 `DEBUG`。
+VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云机外 HTTP
+调用”规范自动构造，不需要手工填写完整地址。
+
+`ocr.interval_range` 使用 `"最小秒数,最大秒数"` 格式，例如 `"5,8"`。脚本首次
+立即识别；成功点击答案且任务需要继续时，才会在该范围内随机等待，然后识别下一题。
+
+验证码页面当前只记录 OCR 上下文，不会自动识别或点击。

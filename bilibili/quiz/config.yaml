@@ -1,0 +1,68 @@
+# VMOS 设备连接。
+# vmos_helper 会按官方云机外调用规范构造：
+# http://{device_host}:18182/android_api/v2/{device_id}
+device:
+  # VMOS Edge 中显示的云机 ID，用于定位具体 Android 云机。
+  device_id: "EDGEFPP7VJZC3UYW"
+  # 运行 VMOS Edge 的主机 IP 或主机名；IPv6 地址无需手工添加方括号。
+  device_host: "2409:8a20:862:2471:1665:5ff6:28cc:ff8"
+  # 单次 VMOS HTTP 请求的超时时间，单位为秒。
+  request_timeout: 30
+
+# 启动 B 站并进入转正答题页面。
+navigation:
+  # true：跳过“启动 B 站 -> 点击我的 -> 点击挑战转正答题”；
+  # false：执行完整页面导航。已手工停留在答题页时可设为 true。
+  skip: false
+  # 启动 App 或点击导航节点成功后等待页面稳定的时间，单位为秒。
+  delay: 3
+  # 查找并点击“我的”“挑战转正答题”等无障碍节点的最长等待时间，单位为毫秒。
+  node_wait_timeout: 15000
+
+# OCR 识别和题目选项提取。
+ocr:
+  # 成功点击答案且任务仍需继续时，随机等待后再识别下一题。
+  # 格式为“最小秒数,最大秒数”；首次识别以及点击失败时不会执行该等待。
+  interval_range: "5,8"
+  # OCR 文本置信度阈值，范围为 0～1；低于此值的文字行会被丢弃。
+  min_score: 0.5
+  # 每题固定提取的选项数量；null 表示根据文字行间距自动判断，最多提取 6 项。
+  option_count: null
+
+# OpenAI 兼容答题模型。
+model:
+  # 模型接口认证 Key；可直接填写，也可用 ${ENV_NAME} 从同名环境变量读取。
+  api_key: "sk-53363b0f3a4f4421be3ac2ae47c93eaa"
+  # OpenAI 兼容接口的基础地址，不是 VMOS Control API 地址。
+  base_url: "https://llm-tpf0t4m9ig03zk9z.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  # 调用的模型名称，必须是上述接口实际支持的模型。
+  name: "qwen3.7-max-2026-06-08"
+  # 单次模型请求的超时时间，单位为秒。
+  timeout: 60
+  # 模型答案置信度阈值，范围为 0～1；低于此值时记录原因并跳过点击。
+  min_confidence: 0.65
+
+# 答案点击行为。
+click:
+  # 点击点相对 OCR 文字框中心的最大随机偏移，单位为像素；
+  # 设为 0 时点击中心点，最终坐标始终限制在文字框和屏幕范围内。
+  jitter: 10
+
+# 任务执行方式和停止条件。
+execution:
+  # true：只进行页面截图、OCR 和题目解析，不调用模型、不点击答案。
+  # 此配置不自动跳过页面导航；如已在答题页，还需设置 navigation.skip: true。
+  dry_run: false
+  # true：无论本轮成功、跳过或失败，处理一轮后退出；false：持续处理。
+  once: false
+  # 成功点击多少道题后结束；0 表示不限制数量。once: true 时本项不生效。
+  max_questions: 0
+  # 固定随机数种子，用于复现等待秒数和点击偏移序列；
+  # null 表示每次运行使用不同随机序列，实际运行通常保持 null。
+  random_seed: null
+
+# 日志输出。
+logging:
+  # 可选 DEBUG、INFO、WARNING、ERROR；DEBUG 会额外输出接口参数、
+  # OCR 摘要、选择器回退和验证码识别明细。
+  level: "INFO"

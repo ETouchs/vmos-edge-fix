@@ -1,0 +1,14 @@
+.DS_Store
+.env
+.idea/
+*.iml
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+artifacts/
+output/
+screenshots/
