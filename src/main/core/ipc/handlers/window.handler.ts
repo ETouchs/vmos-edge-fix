@@ -87,6 +87,8 @@ export function registerWindowHandlers(): void {
 function getWindowBySender(sender: WindowId) {
   if (sender.type === 'main') {
     return windowManager.mainWindow
+  } else if (sender.type === 'scene') {
+    return windowManager.sceneWindow
   } else if (sender.deviceId) {
     return windowManager.getCloudWindow(sender.deviceId)
   }

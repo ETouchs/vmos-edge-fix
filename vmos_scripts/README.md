@@ -9,11 +9,13 @@
 ├── docs/api/                 # VMOS 接口文档
 ├── vmos_helper/              # VMOS 接口调用封装
 ├── common_helper/            # 跨应用公共能力
+├── tools/build_scene.py       # 场景资源包构建工具
 └── bilibili/
     ├── helper/               # 多个 B 站任务共用的基础封装
     └── quiz/
         ├── helper/           # 仅供转正答题任务使用
-        ├── config.yaml       # 转正答题全部运行配置
+        ├── scene.yaml        # 场景资源包描述
+        ├── config.template.yaml # 不含设备和密钥的受控模板
         └── main.py           # 转正答题唯一入口
 ```
 
@@ -29,21 +31,33 @@ python3 -m pip install -r requirements.txt
 
 ## 配置
 
-所有运行参数都在
-[`bilibili/quiz/config.yaml`](bilibili/quiz/config.yaml) 中维护，脚本不接收命令行
-参数。配置按设备、页面导航、OCR、模型、点击、执行方式和日志分组。
-
-`model.api_key` 支持 `${环境变量名}` 写法。默认配置使用：
+先复制模板并填写本地配置：
 
 ```bash
-export DASHSCOPE_API_KEY="your-api-key"
+cp bilibili/quiz/config.template.yaml bilibili/quiz/config.yaml
 ```
 
-## 运行答题脚本
+设备 ID、主机地址和请求超时属于单次运行参数，不写入配置文件。
+
+## 运行与打包
 
 ```bash
-python3 bilibili/quiz/main.py
+python3 bilibili/quiz/main.py \
+  --config bilibili/quiz/config.yaml \
+  --device-id "VMOS_DEVICE_ID" \
+  --device-host "192.0.2.10" \
+  --request-timeout 30
+python3 tools/build_scene.py bilibili/quiz
 ```
+
+产物写入 `dist/<场景ID>-<场景版本>.vmos-scene`。构建全部包含 `scene.yaml` 的任务：
+
+```bash
+python3 tools/build_scene.py --all
+```
+
+发布场景新版本时修改对应 `scene.yaml` 的 `version`；运行协议或公共 SDK 发生不兼容
+变化时再修改根 `VERSION`，并同步各场景的 `sdk_version`。
 
 脚本始终先按包名启动 B 站，不指定具体 Activity；启动后会用 OCR 判断当前是否已在
 答题流程。若命中“第 X/Y 题”或验证码页面特征，会直接进入处理循环，不再重复点击
@@ -65,8 +79,7 @@ execution:
 跳过按包名启动 B 站、答题页判断和不在答题页时的主页面回退。
 
 需要审查接口选择器回退、OCR 行数等细节时，将 `logging.level` 改为 `DEBUG`。
-VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云机外 HTTP
-调用”规范自动构造，不需要手工填写完整地址。
+VMOS 请求地址由标准运行参数按官方“云机外 HTTP 调用”规范自动构造。
 
 `ocr.interval_range` 使用 `"最小秒数,最大秒数"` 格式，例如 `"5,8"`。脚本首次
 立即识别；成功点击答案且任务需要继续时，才会在该范围内随机等待，然后识别下一题。

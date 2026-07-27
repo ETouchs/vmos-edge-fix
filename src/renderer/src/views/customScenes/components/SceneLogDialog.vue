@@ -1,0 +1,268 @@
+<template>
+  <vmos-dialog v-model="visible" title="场景执行日志" width="1000px" class="scene-log-dialog">
+    <div class="log-layout">
+      <div class="task-sidebar">
+        <button
+          v-for="task in tasks"
+          :key="task.id"
+          :class="['task-option', { active: task.id === selectedTaskId }]"
+          @click="selectTask(task.id)"
+        >
+          <span>{{ task.deviceName }}</span>
+          <el-tag size="small" :type="statusType(task.status)">{{
+            statusText(task.status)
+          }}</el-tag>
+        </button>
+      </div>
+      <div class="log-content">
+        <div class="log-toolbar">
+          <el-input v-model="keyword" clearable placeholder="搜索日志" style="width: 220px" />
+          <el-select v-model="level" style="width: 130px">
+            <el-option label="全部级别" value="" />
+            <el-option label="DEBUG" value="DEBUG" />
+            <el-option label="INFO" value="INFO" />
+            <el-option label="WARNING" value="WARNING" />
+            <el-option label="ERROR" value="ERROR" />
+            <el-option label="stderr" value="[stderr]" />
+          </el-select>
+          <el-switch v-model="follow" active-text="跟随" />
+          <el-switch v-model="paused" active-text="暂停" @change="handlePauseChange" />
+          <span class="toolbar-spacer" />
+          <el-button size="small" @click="copyLog">复制</el-button>
+          <el-button size="small" @click="exportLog">导出</el-button>
+          <el-button size="small" @click="openDirectory">打开目录</el-button>
+        </div>
+        <div ref="terminalRef" class="terminal" @scroll="handleScroll">
+          <div
+            v-for="(line, index) in filteredLines"
+            :key="index"
+            :class="lineClass(line)"
+            class="log-line"
+          >
+            {{ line }}
+          </div>
+          <div v-if="filteredLines.length === 0" class="empty-log">暂无日志</div>
+        </div>
+      </div>
+    </div>
+  </vmos-dialog>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { ipc } from '@renderer/core/ipc'
+import {
+  CUSTOM_SCENE_EVENTS,
+  type SceneLogChunk,
+  type SceneRunTaskRecord,
+  type SceneTaskStatus
+} from '@shared/ipc/customScene.types'
+
+const visible = ref(false)
+const tasks = ref<SceneRunTaskRecord[]>([])
+const selectedTaskId = ref('')
+const rawLog = ref('')
+const keyword = ref('')
+const level = ref('')
+const follow = ref(true)
+const paused = ref(false)
+const terminalRef = ref<HTMLElement>()
+let stopLogListener: (() => void) | null = null
+
+const filteredLines = computed(() => {
+  const query = keyword.value.toLowerCase()
+  return rawLog.value
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        (!level.value || line.includes(level.value)) &&
+        (!query || line.toLowerCase().includes(query))
+    )
+    .slice(-5000)
+})
+
+const loadLog = async () => {
+  if (!selectedTaskId.value) return
+  const result = await ipc.invoke<string>(CUSTOM_SCENE_EVENTS.READ_LOG, {
+    taskId: selectedTaskId.value,
+    tailBytes: 5 * 1024 * 1024
+  })
+  rawLog.value = result.success ? result.data || '' : ''
+  await scrollToBottom()
+}
+
+const selectTask = async (taskId: string) => {
+  selectedTaskId.value = taskId
+  await loadLog()
+}
+
+const open = async (taskList: SceneRunTaskRecord[], initialTaskId?: string) => {
+  tasks.value = taskList
+  selectedTaskId.value = initialTaskId || taskList[0]?.id || ''
+  visible.value = true
+  stopLogListener?.()
+  stopLogListener = ipc.on<SceneLogChunk>(CUSTOM_SCENE_EVENTS.LOG_APPENDED, (chunk) => {
+    if (chunk.taskId !== selectedTaskId.value) return
+    if (paused.value) return
+    rawLog.value += `[${chunk.stream}] ${chunk.text}`
+    if (follow.value) void scrollToBottom()
+  })
+  await loadLog()
+}
+
+const scrollToBottom = async () => {
+  await nextTick()
+  if (terminalRef.value && follow.value)
+    terminalRef.value.scrollTop = terminalRef.value.scrollHeight
+}
+
+const handleScroll = () => {
+  const element = terminalRef.value
+  if (!element) return
+  if (element.scrollHeight - element.scrollTop - element.clientHeight > 32) follow.value = false
+}
+
+const copyLog = async () => {
+  await navigator.clipboard.writeText(filteredLines.value.join('\n'))
+  ElMessage.success('日志已复制')
+}
+
+const openDirectory = async () => {
+  if (!selectedTaskId.value) return
+  await ipc.invoke(CUSTOM_SCENE_EVENTS.OPEN_LOG_DIRECTORY, selectedTaskId.value)
+}
+
+const exportLog = async () => {
+  if (!selectedTaskId.value) return
+  const result = await ipc.invoke<string>(CUSTOM_SCENE_EVENTS.EXPORT_LOG, selectedTaskId.value)
+  if (!result.success) {
+    ElMessage.error(result.error || '日志导出失败')
+  } else if (result.data) {
+    ElMessage.success(`日志已导出：${result.data}`)
+  }
+}
+
+const handlePauseChange = async () => {
+  if (!paused.value) await loadLog()
+}
+
+const lineClass = (line: string) => ({
+  error: line.includes('ERROR') || line.startsWith('[stderr]'),
+  warning: line.includes('WARNING'),
+  debug: line.includes('DEBUG'),
+  system: line.startsWith('[system]')
+})
+
+const statusText = (status: SceneTaskStatus) =>
+  ({
+    queued: '排队',
+    running: '运行中',
+    success: '成功',
+    failed: '失败',
+    stopped: '已停止',
+    interrupted: '意外中断'
+  })[status]
+
+const statusType = (status: SceneTaskStatus) => {
+  if (status === 'success') return 'success'
+  if (status === 'failed' || status === 'interrupted') return 'danger'
+  if (status === 'running') return 'primary'
+  return 'info'
+}
+
+onUnmounted(() => stopLogListener?.())
+defineExpose({ open })
+</script>
+
+<style scoped>
+.log-layout {
+  display: flex;
+  height: min(620px, 72vh);
+  overflow: hidden;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+}
+
+.task-sidebar {
+  width: 210px;
+  overflow-y: auto;
+  padding: 8px;
+  border-right: 1px solid var(--el-border-color);
+  background: var(--el-fill-color-extra-light);
+}
+
+.task-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--el-text-color-primary);
+}
+
+.task-option.active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.log-content {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--el-border-color);
+}
+
+.toolbar-spacer {
+  flex: 1;
+}
+
+.terminal {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  background: #111827;
+  color: #d1d5db;
+  font:
+    12px/1.55 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-line.error {
+  color: #fca5a5;
+}
+.log-line.warning {
+  color: #fcd34d;
+}
+.log-line.debug {
+  color: #93c5fd;
+}
+.log-line.system {
+  color: #a7f3d0;
+}
+.empty-log {
+  color: #6b7280;
+  text-align: center;
+  padding-top: 80px;
+}
+</style>

@@ -3,7 +3,7 @@
  */
 
 import './bootstrap'
-import { app, BrowserWindow, powerMonitor } from 'electron'
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import path from 'path'
 import fs from 'fs'
 
@@ -14,7 +14,7 @@ import { initMainWindow, mainWindowManager } from './core/window/MainWindow'
 import { trayManager } from './core/window/TrayManager'
 import { UDPScanner } from './core/window/UdpScanner'
 import { HostScannerQueue } from './core/scheduler/deviceScheduler'
-import { configManager, mediaMtxManager } from './core/store/managers'
+import { configManager, mediaMtxManager, sceneProcessManager } from './core/store/managers'
 import { logger } from './core/logger/Logger'
 import { CONFIG_KEYS, DEFAULT_VISIBLE_NAV_MENUS } from '@shared/constant'
 import { destroyProxyCheckWorkerManager } from './core/workers/ProxyCheckWorkerManager'
@@ -109,7 +109,9 @@ function initDefaultConfigs(): void {
       [CONFIG_KEYS.THEME_COLOR]: '#409eff',
       [CONFIG_KEYS.STREAM_FPS]: '60',
       [CONFIG_KEYS.STREAM_BITRATE]: '8',
-      [CONFIG_KEYS.DEFAULT_VISIBLE_MENUS]: JSON.stringify(DEFAULT_VISIBLE_NAV_MENUS)
+      [CONFIG_KEYS.DEFAULT_VISIBLE_MENUS]: JSON.stringify(DEFAULT_VISIBLE_NAV_MENUS),
+      [CONFIG_KEYS.CUSTOM_SCENE_PYTHON_PATH]: '',
+      [CONFIG_KEYS.CUSTOM_SCENE_CONCURRENCY]: '5'
     })
 
     // 显式重置推流状态，确保客户端重启后必定关闭
@@ -264,8 +266,39 @@ app.on('window-all-closed', () => {
   }
 })
 
-app.on('before-quit', () => {
-  ; (app as any).isQuitting = true
+let sceneShutdownPrepared = false
+let sceneShutdownInProgress = false
+
+app.on('before-quit', (event) => {
+  if (!sceneShutdownPrepared && sceneProcessManager.hasActiveTasks()) {
+    event.preventDefault()
+    if (sceneShutdownInProgress) return
+    const result = dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '场景仍在执行',
+      message: '退出应用将停止所有正在执行和排队的自定义场景。',
+      detail: '隐藏到托盘不会停止任务。',
+      buttons: ['取消', '停止任务并退出'],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true
+    })
+    if (result !== 1) return
+    sceneShutdownInProgress = true
+    void sceneProcessManager
+      .shutdown()
+      .catch((error) => {
+        logger.error('[App] Failed to stop custom scene processes:', error)
+      })
+      .finally(() => {
+        sceneShutdownPrepared = true
+        sceneShutdownInProgress = false
+        app.quit()
+      })
+    return
+  }
+
+  ;(app as any).isQuitting = true
   logger.info('[App] Shutting down...')
 
   try {

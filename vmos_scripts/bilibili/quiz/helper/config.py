@@ -1,25 +1,13 @@
-"""转正答题 YAML 配置的加载、环境变量展开与严格校验。"""
+"""转正答题 YAML 业务配置的加载与严格校验。"""
 
 from __future__ import annotations
 
-import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 
-ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
-
-
-@dataclass(frozen=True)
-class DeviceConfig:
-    """VMOS 云机外调用所需的设备连接配置。"""
-
-    device_id: str
-    device_host: str
-    request_timeout: float
 
 
 @dataclass(frozen=True)
@@ -80,24 +68,12 @@ class LoggingConfig:
 class QuizConfig:
     """转正答题任务的完整配置。"""
 
-    device: DeviceConfig
     navigation: NavigationConfig
     ocr: OcrConfig
     model: ModelConfig
     click: ClickConfig
     execution: ExecutionConfig
     logging: LoggingConfig
-
-
-def _expand_environment(value: Any) -> Any:
-    """递归展开 YAML 字符串中的 ``${ENV_NAME}`` 环境变量占位符。"""
-    if isinstance(value, str):
-        return ENV_PATTERN.sub(lambda match: os.getenv(match.group(1), ""), value)
-    if isinstance(value, list):
-        return [_expand_environment(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _expand_environment(item) for key, item in value.items()}
-    return value
 
 
 def _mapping(value: Any, path: str) -> dict[str, Any]:
@@ -205,9 +181,8 @@ def load_config(path: Path) -> QuizConfig:
     except yaml.YAMLError as exc:
         raise RuntimeError(f"配置文件不是合法 YAML：{path}；{exc}") from exc
 
-    root = _mapping(_expand_environment(raw), "root")
+    root = _mapping(raw, "root")
     root_keys = {
-        "device",
         "navigation",
         "ocr",
         "model",
@@ -216,18 +191,6 @@ def load_config(path: Path) -> QuizConfig:
         "logging",
     }
     _check_keys(root, "root", root_keys)
-
-    device_data = _mapping(root["device"], "device")
-    _check_keys(
-        device_data,
-        "device",
-        {"device_id", "device_host", "request_timeout"},
-    )
-    device = DeviceConfig(
-        device_id=_string(device_data, "device_id", "device"),
-        device_host=_string(device_data, "device_host", "device"),
-        request_timeout=_number(device_data, "request_timeout", "device"),
-    )
 
     navigation_data = _mapping(root["navigation"], "navigation")
     _check_keys(
@@ -306,12 +269,6 @@ def load_config(path: Path) -> QuizConfig:
     )
 
     # 集中校验取值范围，错误信息使用 YAML 路径方便直接定位配置项。
-    if not device.device_host:
-        raise RuntimeError("配置项 device.device_host 不能为空")
-    if not device.device_id:
-        raise RuntimeError("配置项 device.device_id 不能为空")
-    if device.request_timeout <= 0:
-        raise RuntimeError("配置项 device.request_timeout 必须大于 0")
     if navigation.delay < 0:
         raise RuntimeError("配置项 navigation.delay 不能小于 0")
     if navigation.node_wait_timeout < 0:
@@ -336,10 +293,7 @@ def load_config(path: Path) -> QuizConfig:
     if not 0 <= model.min_confidence <= 1:
         raise RuntimeError("配置项 model.min_confidence 必须在 0 到 1 之间")
     if not execution.dry_run and not model.api_key:
-        raise RuntimeError(
-            "非 dry_run 模式下配置项 model.api_key 不能为空；"
-            "若使用 ${DASHSCOPE_API_KEY}，请先设置对应环境变量"
-        )
+        raise RuntimeError("非 dry_run 模式下配置项 model.api_key 不能为空")
     if click.jitter < 0:
         raise RuntimeError("配置项 click.jitter 不能小于 0")
     if execution.max_questions < 0:
@@ -359,7 +313,6 @@ def load_config(path: Path) -> QuizConfig:
         )
 
     return QuizConfig(
-        device=device,
         navigation=navigation,
         ocr=ocr,
         model=model,

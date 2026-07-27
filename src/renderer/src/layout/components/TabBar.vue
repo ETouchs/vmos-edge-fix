@@ -57,6 +57,7 @@ import { useI18n } from 'vue-i18n'
 import { More } from '@element-plus/icons-vue'
 import { ipc } from '@renderer/core/ipc'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
+import { CUSTOM_SCENE_EVENTS } from '@shared/ipc/customScene.types'
 import {
   CONFIG_KEYS,
   DEFAULT_VISIBLE_NAV_MENUS,
@@ -75,6 +76,7 @@ interface Tab {
   label: string
   icon: any
   path: string
+  externalWindow?: boolean
 }
 
 const router = useRouter()
@@ -85,6 +87,13 @@ const tabs = computed<Tab[]>(() => [
   { key: 'host', label: t('layout.host'), icon: 'host', path: '/host' },
   { key: 'image', label: t('layout.image'), icon: 'image', path: '/image' },
   { key: 'proxy', label: t('layout.proxy'), icon: 'proxy', path: '/proxy' },
+  {
+    key: 'customScenes',
+    label: t('layout.customScenes'),
+    icon: 'automation',
+    path: '',
+    externalWindow: true
+  },
   { key: 'automation', label: t('layout.automation'), icon: 'automation', path: '/automation' },
   { key: 'aiAgent', label: t('layout.aiAgent'), icon: 'aiworkflow', path: '/ai-agent' }
 ])
@@ -95,7 +104,9 @@ const activeTab = ref('cloud')
 watch(
   () => route.path,
   (newPath: string) => {
-    const tab = tabs.value.find((t) => newPath === t.path || newPath.startsWith(`${t.path}/`))
+    const tab = tabs.value.find(
+      (t) => !t.externalWindow && (newPath === t.path || newPath.startsWith(`${t.path}/`))
+    )
     activeTab.value = tab?.key ?? ''
   },
   { immediate: true }
@@ -104,6 +115,10 @@ watch(
 const handleTabClick = (key: string) => {
   const tab = tabs.value.find((t) => t.key === key)
   if (tab) {
+    if (tab.externalWindow) {
+      ipc.send(CUSTOM_SCENE_EVENTS.OPEN_WINDOW)
+      return
+    }
     router.push(tab.path)
   }
 }

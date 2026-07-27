@@ -18,6 +18,7 @@ import { registerMediaMtxHandlers } from './mediaMtx.handler'
 import { registerAutomationScriptHandlers } from './automationScript.handler'
 import { registerAgentHandlers } from './agent.handler'
 import { registerBackupHandlers } from './backup.handler'
+import { registerCustomSceneHandlers } from './customScene.handler'
 
 /**
  * 注册所有 IPC 事件处理器
@@ -40,5 +41,6 @@ export function registerAllHandlers(): void {
   registerAutomationScriptHandlers()
   registerAgentHandlers()
   registerBackupHandlers()
+  registerCustomSceneHandlers()
   logger.info('[IPC Handlers] ✅ 所有处理器注册完成')
 }

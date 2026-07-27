@@ -355,6 +355,26 @@ export class SQLiteDB {
           )
           .run()
         this.db.exec('CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)')
+      },
+
+      // v10: 自定义场景表由 ensureTablesExist 创建，这里推进数据库版本。
+      10: () => {
+        const key = 'navigation.defaultVisibleMenus'
+        const row = this.db.prepare('SELECT value FROM configs WHERE key = ?').get(key) as
+          | { value?: string }
+          | undefined
+        if (!row?.value) return
+        try {
+          const menus = JSON.parse(row.value)
+          if (Array.isArray(menus) && !menus.includes('customScenes')) {
+            menus.push('customScenes')
+            this.db
+              .prepare('UPDATE configs SET value = ? WHERE key = ?')
+              .run(JSON.stringify(menus), key)
+          }
+        } catch {
+          // 旧配置格式异常时由 parseVisibleNavMenus 使用默认菜单兜底。
+        }
       }
     }
 

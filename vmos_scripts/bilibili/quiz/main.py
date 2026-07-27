@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import random
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 # 同时支持 `python -m bilibili.quiz.main` 和直接执行此文件。
@@ -38,22 +40,48 @@ from vmos_helper import (  # noqa: E402
 )
 
 
-CONFIG_PATH = Path(__file__).with_name("config.yaml")
+DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.yaml")
 
 
-def print_usage() -> None:
-    """打印入口说明。
+@dataclass(frozen=True)
+class RuntimeDevice:
+    """Electron 为单个场景进程传入的 VMOS 设备连接参数。"""
 
-    任务参数统一由同目录 ``config.yaml`` 管理；这里保留 ``--help`` 只用于
-    本地审查和验证入口行为，不能在帮助模式下初始化模型、访问设备或执行点击。
-    """
-    print(
-        "用法: python3 bilibili/quiz/main.py\n\n"
-        "哔哩哔哩转正答题脚本唯一入口。\n"
-        f"配置文件: {CONFIG_PATH}\n\n"
-        "所有设备、导航、OCR、模型、点击和执行参数均在 config.yaml 中配置。\n"
-        "支持选项:\n"
-        "  -h, --help    显示本说明并退出，不访问设备、不调用模型。\n"
+    device_id: str
+    device_host: str
+    request_timeout: float
+
+
+def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]:
+    """解析场景标准参数，返回配置路径与当前进程绑定的设备信息。"""
+    parser = argparse.ArgumentParser(description="哔哩哔哩转正答题场景")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG_PATH,
+        help="用户业务配置文件路径",
+    )
+    parser.add_argument("--device-id", required=True, help="VMOS 云机 ID")
+    parser.add_argument("--device-host", required=True, help="VMOS 主机 IPv4、IPv6 或域名")
+    parser.add_argument(
+        "--request-timeout",
+        required=True,
+        type=float,
+        help="单次 VMOS HTTP 请求超时秒数",
+    )
+    args = parser.parse_args(argv)
+    device_id = args.device_id.strip()
+    device_host = args.device_host.strip()
+    if not device_id:
+        parser.error("--device-id 不能为空")
+    if not device_host:
+        parser.error("--device-host 不能为空")
+    if args.request_timeout <= 0:
+        parser.error("--request-timeout 必须大于 0")
+    return args.config.resolve(), RuntimeDevice(
+        device_id=device_id,
+        device_host=device_host,
+        request_timeout=args.request_timeout,
     )
 
 
@@ -125,7 +153,7 @@ def navigate_to_quiz(
     time.sleep(config.navigation.delay)
 
 
-def run(config: QuizConfig) -> int:
+def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
     """运行答题主循环，返回适合作为进程退出码的整数。"""
     if config.execution.random_seed is not None:
         random.seed(config.execution.random_seed)
@@ -159,10 +187,10 @@ def run(config: QuizConfig) -> int:
 
     # 严格使用官方“云机外 HTTP 调用”规范，地址拼装由 vmos_helper 统一负责。
     device_base_url = build_control_base_url(
-        config.device.device_host,
-        config.device.device_id,
+        runtime_device.device_host,
+        runtime_device.device_id,
     )
-    device = ControlApiClient(device_base_url, config.device.request_timeout)
+    device = ControlApiClient(device_base_url, runtime_device.request_timeout)
     app = BilibiliApp(device)
     logging.info("VMOS 设备客户端已初始化：base_url=%s", device_base_url)
     ocr_engine = create_ocr_engine()
@@ -510,33 +538,19 @@ def run(config: QuizConfig) -> int:
             continue
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """配置日志、处理顶层异常并启动任务。"""
-    if len(sys.argv) > 1:
-        if sys.argv[1:] in (["-h"], ["--help"]):
-            print_usage()
-            return 0
-        logging.basicConfig(
-            level=logging.ERROR,
-            format="%(asctime)s %(levelname)s %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
-        logging.error(
-            "入口不接受命令行参数：args=%s；请改用配置文件 %s",
-            sys.argv[1:],
-            CONFIG_PATH,
-        )
-        return 2
+    config_path, runtime_device = parse_arguments(argv)
 
     try:
-        config = load_config(CONFIG_PATH)
+        config = load_config(config_path)
     except RuntimeError as exc:
         logging.basicConfig(
             level=logging.INFO,
             format="%(asctime)s %(levelname)s %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
-        logging.error("加载配置失败：path=%s error=%s", CONFIG_PATH, exc)
+        logging.error("加载配置失败：path=%s error=%s", config_path, exc)
         return 1
 
     logging.basicConfig(
@@ -544,10 +558,16 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    logging.info("配置加载成功：path=%s", CONFIG_PATH)
+    logging.info(
+        "配置及设备参数加载成功：path=%s device_id=%s device_host=%s request_timeout=%s",
+        config_path,
+        runtime_device.device_id,
+        runtime_device.device_host,
+        runtime_device.request_timeout,
+    )
     logging.debug("完整任务配置：%s", config)
     try:
-        return run(config)
+        return run(config, runtime_device)
     except KeyboardInterrupt:
         logging.info("收到中断，脚本已停止")
         return 130

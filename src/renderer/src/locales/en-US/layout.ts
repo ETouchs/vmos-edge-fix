@@ -15,5 +15,6 @@ export default {
   proxy: 'Proxy',
   phone: 'Phone',
   automation: 'AI Workflow',
+  customScenes: 'Custom Scenes',
   aiAgent: 'AI Agent'
 }

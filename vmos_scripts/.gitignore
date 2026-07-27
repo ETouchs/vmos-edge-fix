@@ -9,6 +9,8 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+dist/
 artifacts/
 output/
 screenshots/
+**/config.yaml

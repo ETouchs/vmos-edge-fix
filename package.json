@@ -46,6 +46,7 @@
     "ip": "^2.0.1",
     "ip-num": "^1.5.2",
     "jsoneditor": "^10.4.2",
+    "js-yaml": "^4.1.1",
     "lodash-es": "4.17.23",
     "markdown-it": "^14.1.0",
     "moment": "^2.30.1",

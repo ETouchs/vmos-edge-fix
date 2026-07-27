@@ -3,7 +3,7 @@
  * 管理主窗口和云机窗口的创建和生命周期
  */
 
-import { BrowserWindow, BrowserWindowConstructorOptions } from 'electron'
+import { BrowserWindow, BrowserWindowConstructorOptions, shell } from 'electron'
 import { join } from 'path'
 import icon from '../../../../resources/icon.png?asset'
 import iconWin from '../../../../resources/icon.ico?asset'
@@ -14,6 +14,7 @@ import { groupControlManager } from '../store/managers'
 
 class WindowManager {
   mainWindow: BrowserWindow | null = null
+  sceneWindow: BrowserWindow | null = null
   cloudWindows = new Map<string, BrowserWindow>() // deviceId → window
 
   /** 创建主窗口 */
@@ -35,9 +36,55 @@ class WindowManager {
         window.close()
       })
       this.cloudWindows.clear()
+      if (this.sceneWindow && !this.sceneWindow.isDestroyed()) {
+        this.sceneWindow.close()
+      }
     })
 
     this.mainWindow = win
+    return win
+  }
+
+  /** 创建或聚焦非模态的自定义场景窗口。 */
+  createSceneWindow(url: string) {
+    if (this.sceneWindow && !this.sceneWindow.isDestroyed()) {
+      if (this.sceneWindow.isMinimized()) this.sceneWindow.restore()
+      this.sceneWindow.show()
+      this.sceneWindow.focus()
+      return this.sceneWindow
+    }
+
+    const win = new BrowserWindow({
+      width: 1250,
+      height: 800,
+      minWidth: 1000,
+      minHeight: 650,
+      show: false,
+      frame: false,
+      autoHideMenuBar: true,
+      backgroundColor: '#f5f7fa',
+      title: 'VMOS Edge - 自定义场景',
+      ...(process.platform === 'win32' ? { icon: iconWin } : { icon }),
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.js'),
+        sandbox: false
+      }
+    })
+
+    win.loadURL(`${url}?winType=scene#/custom-scenes`)
+    win.on('page-title-updated', (event) => {
+      event.preventDefault()
+      win.setTitle('VMOS Edge - 自定义场景')
+    })
+    win.once('ready-to-show', () => win.show())
+    win.webContents.setWindowOpenHandler(({ url: target }) => {
+      void shell.openExternal(target)
+      return { action: 'deny' }
+    })
+    win.on('closed', () => {
+      this.sceneWindow = null
+    })
+    this.sceneWindow = win
     return win
   }
   calcPortraitSize(maxSide: number) {

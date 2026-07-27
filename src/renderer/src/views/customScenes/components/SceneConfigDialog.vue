@@ -1,0 +1,149 @@
+<template>
+  <vmos-dialog
+    v-model="visible"
+    :title="`配置 · ${scene?.displayName || ''}`"
+    :width="pendingContent ? '1120px' : '860px'"
+  >
+    <el-alert
+      v-if="scene?.configState === 'needs_merge'"
+      title="新版本配置结构已变化。请参考 config.yaml.new 完成合并，保存并确认后才能运行。"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="config-alert"
+    />
+    <div :class="['editor-grid', { 'has-template': pendingContent }]">
+      <section>
+        <div class="editor-label">当前用户配置 config.yaml</div>
+        <el-input
+          v-model="content"
+          type="textarea"
+          :autosize="{ minRows: 22, maxRows: 32 }"
+          resize="none"
+          spellcheck="false"
+          class="yaml-editor"
+          placeholder="请输入合法 YAML"
+        />
+      </section>
+      <section v-if="pendingContent">
+        <div class="editor-label">新版本模板 config.yaml.new（只读参考）</div>
+        <el-input
+          :model-value="pendingContent"
+          type="textarea"
+          :autosize="{ minRows: 22, maxRows: 32 }"
+          resize="none"
+          readonly
+          spellcheck="false"
+          class="yaml-editor"
+        />
+      </section>
+    </div>
+    <template #footer>
+      <span class="config-path" :title="scene?.configPath">{{ scene?.configPath }}</span>
+      <el-button @click="visible = false">关闭</el-button>
+      <el-button type="primary" :loading="saving" @click="save(false)">保存</el-button>
+      <el-button
+        v-if="scene?.configState === 'needs_merge'"
+        type="success"
+        :loading="saving"
+        @click="save(true)"
+      >
+        保存并确认合并
+      </el-button>
+    </template>
+  </vmos-dialog>
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { ipc } from '@renderer/core/ipc'
+import { CUSTOM_SCENE_EVENTS, type CustomSceneRecord } from '@shared/ipc/customScene.types'
+
+const emit = defineEmits<{ updated: [sceneId: string] }>()
+const visible = ref(false)
+const saving = ref(false)
+const scene = ref<CustomSceneRecord>()
+const content = ref('')
+const pendingContent = ref('')
+
+const open = async (record: CustomSceneRecord) => {
+  scene.value = record
+  const [result, pendingResult] = await Promise.all([
+    ipc.invoke<string>(CUSTOM_SCENE_EVENTS.READ_CONFIG, record.id),
+    record.configState === 'needs_merge'
+      ? ipc.invoke<string>(CUSTOM_SCENE_EVENTS.READ_PENDING_CONFIG, record.id)
+      : Promise.resolve({ success: true, data: '' })
+  ])
+  if (!result.success) {
+    ElMessage.error(result.error || '读取配置失败')
+    return
+  }
+  content.value = result.data || ''
+  pendingContent.value = pendingResult.success ? pendingResult.data || '' : ''
+  visible.value = true
+}
+
+const save = async (confirmMerge: boolean) => {
+  if (!scene.value) return
+  saving.value = true
+  try {
+    const result = await ipc.invoke<void>(CUSTOM_SCENE_EVENTS.SAVE_CONFIG, {
+      sceneId: scene.value.id,
+      content: content.value
+    })
+    if (!result.success) throw new Error(result.error || '保存配置失败')
+    if (confirmMerge) {
+      const confirmResult = await ipc.invoke(CUSTOM_SCENE_EVENTS.CONFIRM_CONFIG, scene.value.id)
+      if (!confirmResult.success) throw new Error(confirmResult.error || '确认配置失败')
+    }
+    ElMessage.success('配置已保存')
+    emit('updated', scene.value.id)
+    if (confirmMerge) visible.value = false
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+defineExpose({ open })
+</script>
+
+<style scoped>
+.config-alert {
+  margin-bottom: 12px;
+}
+
+.editor-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.editor-grid.has-template {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.editor-label {
+  margin-bottom: 7px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.yaml-editor :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  line-height: 1.55;
+  tab-size: 2;
+}
+
+.config-path {
+  flex: 1;
+  overflow: hidden;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

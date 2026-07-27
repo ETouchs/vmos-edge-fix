@@ -13,6 +13,7 @@
 | 单机投屏、音频、触控 | 已支持 | 调用 Web SDK 前将 IPv6 格式化为 `[IPv6]`，SDK 最终生成合法 WebSocket URL |
 | 群控 | 已支持 | 加入/离开群控的目标地址都经过相同 IPv6 格式化 |
 | Control API / 其他 HTTP 操作 | 已支持 | 公共构造器及 AI、自动化私有入口均使用统一 IPv6 URL authority 格式 |
+| 自定义场景脚本 | 已支持 | Electron 将裸 `host_ip` 作为独立进程参数传入，Python `vmos_helper` 仅在构造 VMOS URL 时添加 `[]` |
 
 服务端能力仍以实际部署为准。本次联调已确认一台真实主机的 18182、video、audio、touch TCP 端口可通过 IPv6 建连，其中 18182 Container API 返回成功，video WebSocket 返回 101；其他型号、版本和 macvlan 云机仍需按验证矩阵回归。
 
@@ -169,6 +170,14 @@ SDK 本身不会识别并包裹 IPv6 字面量。本次不修改或中转 SDK，
 
 - `HostManager.openApiDetail()` 使用 `buildApiUrl()` 生成 IPv6 API 文档地址。
 - 云机列表、网格、详情和云机窗口统一通过 `formatHostPort()` 展示/复制 ADB 地址，IPv6 输出 `[IPv6]:端口`。
+
+自定义场景运行时，渲染进程从已选容器读取 `host_ip`，主进程使用参数数组和
+`shell: false` 将其原样传给每个 Python 子进程的 `--device-host`。参数层不预先添加
+方括号，避免影响地址展示和业务比较；场景入口最终调用
+`vmos_helper.build_control_base_url()`，由 `format_host()` 在 URL authority 边界把裸
+IPv6 转换为 `http://[IPv6]:18182/android_api/v2/<device_id>`。不同容器分别持有自己的
+参数对象和进程，不会互相覆盖。完整链路见
+[自定义场景逻辑](./自定义场景逻辑.md)。
 
 API 参考文档中的现状：
 

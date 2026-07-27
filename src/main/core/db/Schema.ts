@@ -219,6 +219,74 @@ export const AUTOMATION_SCRIPTS_SCHEMA: TableSchema = {
   ]
 }
 
+// CustomScenes 用户导入的 Python 自定义场景
+export const CUSTOM_SCENES_SCHEMA: TableSchema = {
+  name: 'custom_scenes',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'displayName', type: 'TEXT', notNull: true },
+    { name: 'description', type: 'TEXT' },
+    { name: 'version', type: 'TEXT', notNull: true },
+    { name: 'sdkVersion', type: 'TEXT', notNull: true },
+    { name: 'configVersion', type: 'INTEGER', defaultValue: 1 },
+    { name: 'manifest', type: 'TEXT', notNull: true },
+    { name: 'installPath', type: 'TEXT', notNull: true },
+    { name: 'configPath', type: 'TEXT', notNull: true },
+    { name: 'configState', type: 'TEXT', defaultValue: 'ready' },
+    { name: 'createTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'updateTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: ['CREATE INDEX IF NOT EXISTS idx_custom_scenes_update ON custom_scenes(updateTime)']
+}
+
+// SceneRuns 场景批次执行记录
+export const SCENE_RUNS_SCHEMA: TableSchema = {
+  name: 'scene_runs',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'sceneId', type: 'TEXT', notNull: true },
+    { name: 'sceneName', type: 'TEXT', notNull: true },
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'concurrency', type: 'INTEGER', defaultValue: 5 },
+    { name: 'requestTimeout', type: 'REAL', defaultValue: 30 },
+    { name: 'total', type: 'INTEGER', defaultValue: 0 },
+    { name: 'success', type: 'INTEGER', defaultValue: 0 },
+    { name: 'failed', type: 'INTEGER', defaultValue: 0 },
+    { name: 'stopped', type: 'INTEGER', defaultValue: 0 },
+    { name: 'startTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'endTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_scene_runs_scene ON scene_runs(sceneId)',
+    'CREATE INDEX IF NOT EXISTS idx_scene_runs_start ON scene_runs(startTime)'
+  ]
+}
+
+// SceneRunTasks 每个容器对应一个独立 Python 任务
+export const SCENE_RUN_TASKS_SCHEMA: TableSchema = {
+  name: 'scene_run_tasks',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'runId', type: 'TEXT', notNull: true },
+    { name: 'sceneId', type: 'TEXT', notNull: true },
+    { name: 'deviceId', type: 'TEXT', notNull: true },
+    { name: 'deviceName', type: 'TEXT', notNull: true },
+    { name: 'deviceHost', type: 'TEXT', notNull: true },
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'pid', type: 'INTEGER', defaultValue: 0 },
+    { name: 'exitCode', type: 'INTEGER' },
+    { name: 'error', type: 'TEXT' },
+    { name: 'logPath', type: 'TEXT', notNull: true },
+    { name: 'queueIndex', type: 'INTEGER', defaultValue: 0 },
+    { name: 'startTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'endTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_scene_tasks_run ON scene_run_tasks(runId)',
+    'CREATE INDEX IF NOT EXISTS idx_scene_tasks_status ON scene_run_tasks(status)'
+  ]
+}
+
 // CustomAdis 自定义机型表结构
 export const CUSTOM_ADIS_SCHEMA: TableSchema = {
   name: 'custom_adis',
@@ -248,6 +316,9 @@ export const ALL_TABLES: TableSchema[] = [
   PROXIES_SCHEMA,
   PROXY_TEST_HISTORY_SCHEMA,
   AUTOMATION_SCRIPTS_SCHEMA,
+  CUSTOM_SCENES_SCHEMA,
+  SCENE_RUNS_SCHEMA,
+  SCENE_RUN_TASKS_SCHEMA,
   CUSTOM_ADIS_SCHEMA
 ]
 
@@ -281,5 +352,5 @@ export function generateCreateTableSQL(schema: TableSchema): string {
 }
 
 // 数据库版本配置
-export const DB_VERSION = 9 // 当前数据库版本（代理分组）
+export const DB_VERSION = 10 // 当前数据库版本（自定义场景）
 export const DB_VERSION_KEY = 'user_version'

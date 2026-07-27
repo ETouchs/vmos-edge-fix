@@ -1,0 +1,54 @@
+# 启动 B 站并进入转正答题页面。
+navigation:
+  # true：启动 MainActivityV2 后跳过“我的”和“挑战转正答题”点击；
+  # false：确认不在答题页后自动执行 App 内导航。
+  skip: false
+  # 启动或点击成功后等待页面稳定的秒数，不能小于 0。
+  delay: 3
+  # 查找无障碍节点的最长等待时间，单位为毫秒，不能小于 0。
+  node_wait_timeout: 15000
+
+# OCR 识别和题目选项提取。
+ocr:
+  # 成功点击答案后识别下一题前的随机等待区间，格式为“最小秒数,最大秒数”。
+  interval_range: "5,8"
+  # OCR 文本置信度阈值，范围为 0～1。
+  min_score: 0.5
+  # 每题固定提取的选项数；null 表示自动判断，最多提取 6 项。
+  option_count: null
+
+# OpenAI 兼容答题模型。用户导入场景后必须填写自己的认证信息。
+model:
+  # 模型接口认证 Key；模板必须保持为空，用户在本地 config.yaml 中填写。
+  api_key: ""
+  # OpenAI 兼容接口基础地址。
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  # 实际调用的模型名称。
+  name: "qwen-plus"
+  # 单次模型请求超时时间，单位为秒，必须大于 0。
+  timeout: 60
+  # 模型答案置信度阈值，范围为 0～1。
+  min_confidence: 0.65
+
+# 答案点击行为。
+click:
+  # 点击点相对 OCR 文字框中心的最大随机偏移，单位为像素，不能小于 0。
+  jitter: 10
+
+# 任务执行方式和停止条件。
+execution:
+  # true：只截图、OCR 和解析，不调用模型、不点击答案。
+  dry_run: true
+  # true：处理一轮后退出；false：持续处理。
+  once: false
+  # 成功点击多少道题后结束；0 表示不限制。
+  max_questions: 0
+  # 固定随机种子；null 表示每次运行使用不同随机序列。
+  random_seed: null
+  # 可恢复失败后的随机重试等待区间，格式为“最小秒数,最大秒数”。
+  retry_interval_range: "5,8"
+
+# 日志输出。
+logging:
+  # 可选 DEBUG、INFO、WARNING、ERROR。
+  level: "INFO"

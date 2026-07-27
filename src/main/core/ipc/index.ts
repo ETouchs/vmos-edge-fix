@@ -18,6 +18,9 @@ export function initIpc(): void {
     get mainWindow() {
       return windowManager.mainWindow
     },
+    get sceneWindow() {
+      return windowManager.sceneWindow
+    },
     cloudWindows: windowManager.cloudWindows
   })
 
@@ -39,4 +42,4 @@ export function destroyIpc(): void {
 }
 
 // 导出工具函数
-export { on, handle, sendToMain, sendToCloud, broadcast } from './IpcBus'
+export { on, handle, sendToMain, sendToCloud, sendToScene, broadcast } from './IpcBus'

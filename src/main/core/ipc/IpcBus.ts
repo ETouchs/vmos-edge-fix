@@ -29,6 +29,7 @@ const invokeHandlers = new Map<string, InvokeHandler<any, any>>()
 // 窗口管理器引用
 let windowManagerRef: {
   mainWindow: BrowserWindow | null
+  sceneWindow: BrowserWindow | null
   cloudWindows: Map<string, BrowserWindow>
 } | null = null
 
@@ -39,6 +40,7 @@ function getSender(event: IpcMainEvent | IpcMainInvokeEvent): WindowId {
   try {
     const urlStr = event.sender.getURL()
     const url = new URL(urlStr)
+    if (url.searchParams.get('winType') === 'scene') return { type: 'scene' }
 
     // 优先从 searchParams 获取 (旧兼容)
     let deviceId = url.searchParams.get('deviceId')
@@ -120,6 +122,7 @@ export function destroyIpcListeners(): void {
  */
 export function setWindowManager(manager: {
   mainWindow: BrowserWindow | null
+  sceneWindow: BrowserWindow | null
   cloudWindows: Map<string, BrowserWindow>
 }): void {
   windowManagerRef = manager
@@ -170,6 +173,14 @@ export function sendToCloud<T = unknown>(deviceId: string, event: string, payloa
   }
 }
 
+/** 推送消息到自定义场景窗口。 */
+export function sendToScene<T = unknown>(event: string, payload?: T): void {
+  const win = windowManagerRef?.sceneWindow
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(IPC_PUSH, { event, payload })
+  }
+}
+
 /**
  * 广播消息到所有窗口
  */
@@ -180,6 +191,11 @@ export function broadcast<T = unknown>(event: string, payload?: T): void {
   const mainWin = windowManagerRef?.mainWindow
   if (mainWin && !mainWin.isDestroyed()) {
     mainWin.webContents.send(IPC_PUSH, msg)
+  }
+
+  const sceneWin = windowManagerRef?.sceneWindow
+  if (sceneWin && !sceneWin.isDestroyed()) {
+    sceneWin.webContents.send(IPC_PUSH, msg)
   }
 
   // 发送到所有云机窗口

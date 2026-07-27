@@ -12,6 +12,8 @@ import { ProxyManager } from './modules/ProxyManager'
 import { GroupControlManager } from './modules/GroupControlManager'
 import { MediaMtxManager } from './modules/MediaMtxManager'
 import { AutomationScriptManager } from './modules/AutomationScriptManager'
+import { CustomSceneManager } from './modules/CustomSceneManager'
+import { SceneProcessManager } from './modules/SceneProcessManager'
 import { logger } from '../logger'
 
 // 重新导出类型，保持向后兼容
@@ -30,6 +32,8 @@ class Managers {
   public readonly groupControlManager: GroupControlManager
   public readonly mediaMtxManager: MediaMtxManager
   public readonly automationScriptManager: AutomationScriptManager
+  public readonly customSceneManager: CustomSceneManager
+  public readonly sceneProcessManager: SceneProcessManager
   private constructor() {
     logger.info('[Managers] Initializing managers...')
     this.configManager = new ConfigManager()
@@ -38,6 +42,11 @@ class Managers {
     this.proxyManager = new ProxyManager()
     this.mediaMtxManager = new MediaMtxManager()
     this.automationScriptManager = new AutomationScriptManager()
+    this.customSceneManager = new CustomSceneManager(this.configManager)
+    this.sceneProcessManager = new SceneProcessManager(this.customSceneManager)
+    this.customSceneManager.setActiveSceneChecker((sceneId) =>
+      this.sceneProcessManager.hasActiveScene(sceneId)
+    )
     this.deviceManager = new DeviceManager(this.configManager)
     this.hostManager = new HostManager(this.deviceManager)
     this.groupManager = new GroupManager(this.hostManager, this.deviceManager, this.proxyManager)
@@ -67,3 +76,5 @@ export const proxyManager = managers.proxyManager
 export const groupControlManager = managers.groupControlManager
 export const mediaMtxManager = managers.mediaMtxManager
 export const automationScriptManager = managers.automationScriptManager
+export const customSceneManager = managers.customSceneManager
+export const sceneProcessManager = managers.sceneProcessManager

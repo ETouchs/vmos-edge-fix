@@ -60,6 +60,12 @@ const router = createRouter({
       ]
     },
     {
+      path: '/custom-scenes',
+      name: 'CustomScenes',
+      component: () => import('@renderer/views/customScenes/index.vue'),
+      meta: { title: 'layout.customScenes' }
+    },
+    {
       path: '/phone',
       name: 'Phone',
       component: () => import('@renderer/views/phone/index.vue'),

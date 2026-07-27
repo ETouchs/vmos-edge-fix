@@ -21,8 +21,9 @@
   答题模型和验证码处理放在 `bilibili/quiz/helper/`。
 - `<app>/<task>/main.py`：具体任务的唯一可执行入口，只负责编排参数、公共封装和
   运行流程。一个任务目录只保留一个入口文件，固定命名为 `main.py`。
-- `<app>/<task>/config.yaml`：具体任务的全部运行配置。入口固定读取同目录 YAML，
-  不使用命令行参数覆盖配置。
+- `<app>/<task>/config.template.yaml`：不含设备连接信息和真实密钥的受控配置模板。
+  开发者复制出的 `config.yaml` 只用于本地运行，必须保持未跟踪。
+- `<app>/<task>/scene.yaml`：场景 ID、版本、入口、配置模板、运行要求和资源包含范围。
 
 ## 强制分层规则
 
@@ -39,11 +40,11 @@
    调试实现放到不可独立执行的 helper，不增加临时命令行参数。
 5. 包目录保留 `__init__.py`，公共对象通过它显式导出；文件名和函数名使用
    `snake_case`。
-6. 任务不得使用 `argparse`、`sys.argv` 或其他命令行参数方案。设备、导航、OCR、
-   模型、点击、执行方式和日志等参数必须完整写入任务目录的 `config.yaml`。
-7. YAML 的加载、环境变量占位符展开、字段类型和取值范围校验放在任务内部
-   `helper/config.py`；`main.py` 只读取经过校验的配置对象。配置中允许使用
-   `${ENV_NAME}` 引用环境变量。
+6. 任务入口只允许标准参数 `--config`、`--device-id`、`--device-host` 和
+   `--request-timeout`。设备连接参数不得写入 YAML；导航、OCR、模型、点击、执行
+   方式和日志等业务配置必须写入用户自己的 `config.yaml`。
+7. YAML 的加载、字段类型和取值范围校验放在任务内部 `helper/config.py`；
+   `main.py` 只读取经过校验的配置对象，并负责把标准设备参数传给业务流程。
 8. 等待区间使用 `"最小秒数,最大秒数"` 格式。答题任务首次立即识别；答案点击
    成功且任务仍需继续时使用 `ocr.interval_range`，验证码、识别失败、页面未翻题、
    dry-run、低置信度或接口异常后使用 `execution.retry_interval_range`。等待必须
@@ -71,7 +72,7 @@
   导航、截图识别、模型决策和设备操作。
 - 注释必须与实现同步更新，不保留过期描述；不得添加只复述变量名或逐行翻译代码的
   无效注释。
-- `config.yaml` 中每个配置项都必须有可独立理解的中文注释，写清用途、单位、有效
+- `config.template.yaml` 中每个配置项都必须有可独立理解的中文注释，写清用途、单位、有效
   范围、特殊值（例如 `null`、`0`）及其实际行为；随机种子、跳过开关、停止条件等
   非直观配置还必须说明会影响哪些流程，不能只写分组标题让使用者再查代码。
 - 对照 `docs/api/` 实现接口时，在封装模块或方法附近注明文档来源或接口语义，方便
@@ -97,8 +98,8 @@
 
 - API Key、Token、密码等配置优先通过环境变量或本地未跟踪配置提供，不得硬编码
   到仓库文件。日志是否输出完整上下文按个人审查需要决定，不做强制脱敏。
-- 设备 ID、主机地址、模型和账号相关配置统一写入任务 YAML；需要从运行环境注入的
-  值使用 `${ENV_NAME}` 占位符。
+- 设备 ID、主机地址和请求超时只通过标准运行参数传入。模型和账号配置写入用户本地
+  `config.yaml`，受控模板中的 API Key、Token 和密码必须保持为空。
 - VMOS 局域网请求不得继承系统 HTTP/HTTPS 代理。
 - 自动点击前必须校验识别结果、坐标边界和必要的置信度；识别失败时记录原因并跳过，
   不盲点。
@@ -135,8 +136,8 @@
 - 第三方依赖统一记录在根目录 `requirements.txt`；整理已验证可用的旧脚本时必须
   保留已有最低版本约束，新增依赖也应声明经过验证的最低版本，避免新环境安装到不兼容
   版本。
-- 运行任务前先编辑对应的 `config.yaml`，再从仓库根目录直接执行
-  `python3 bilibili/quiz/main.py`，不附加命令行参数。
+- 运行任务前先复制并编辑对应的 `config.yaml`，再从仓库根目录使用四个标准参数
+  执行入口；不得再增加任务自定义命令行参数。
 - 导入第三方重型或可选依赖时，尽量延迟到实际使用位置，并在缺失时给出明确安装
   提示。
 
@@ -146,7 +147,8 @@
 
 ```bash
 python3 -m compileall -q bilibili common_helper vmos_helper
-DASHSCOPE_API_KEY=config-check python3 -c "from pathlib import Path; from bilibili.quiz.helper import load_config; load_config(Path('bilibili/quiz/config.yaml'))"
+python3 -c "from pathlib import Path; from bilibili.quiz.helper import load_config; load_config(Path('bilibili/quiz/config.template.yaml'))"
+python3 tools/build_scene.py bilibili/quiz
 ```
 
 涉及真实设备或模型调用时，应先在 YAML 中设置 `execution.dry_run: true`、
