@@ -9,6 +9,7 @@ from vmos_helper import ControlApiClient
 
 LOGGER = logging.getLogger(__name__)
 BILIBILI_PACKAGE_NAME = "tv.danmaku.bili"
+BILIBILI_MAIN_ACTIVITY = "tv.danmaku.bili.MainActivityV2"
 
 
 class BilibiliApp:
@@ -24,6 +25,19 @@ class BilibiliApp:
             BILIBILI_PACKAGE_NAME,
         )
         self.device.start_app(BILIBILI_PACKAGE_NAME)
+
+    def start_main_activity(self) -> None:
+        """显式启动 B 站主页面，供确认当前不在目标业务页后执行导航。"""
+        LOGGER.info(
+            "启动哔哩哔哩主页面：package=%s activity=%s "
+            "endpoint=/activity/start_activity",
+            BILIBILI_PACKAGE_NAME,
+            BILIBILI_MAIN_ACTIVITY,
+        )
+        self.device.start_activity(
+            BILIBILI_PACKAGE_NAME,
+            BILIBILI_MAIN_ACTIVITY,
+        )
 
     def click_text(self, text: str, wait_timeout: int) -> None:
         """执行 B 站页面导航，目标节点已选中时直接视为导航完成。"""

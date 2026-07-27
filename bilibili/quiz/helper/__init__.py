@@ -5,8 +5,11 @@ from .captcha import handle_captcha
 from .config import QuizConfig, load_config
 from .quiz import (
     CAPTCHA_TRIGGER_TEXT,
+    detect_early_submit,
     detect_quiz_page,
+    detect_wrong_answer_options,
     extract_quiz,
+    next_retry_option_index,
     quiz_payload,
     random_click_point,
 )
@@ -17,10 +20,13 @@ __all__ = [
     "CAPTCHA_TRIGGER_TEXT",
     "QuizAnswerModel",
     "QuizConfig",
+    "detect_early_submit",
     "detect_quiz_page",
+    "detect_wrong_answer_options",
     "extract_quiz",
     "handle_captcha",
     "load_config",
+    "next_retry_option_index",
     "quiz_payload",
     "random_click_point",
     "wait_random_interval",

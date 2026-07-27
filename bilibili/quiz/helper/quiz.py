@@ -13,8 +13,10 @@ from common_helper.image_ocr import OcrLine
 
 LOGGER = logging.getLogger(__name__)
 CAPTCHA_TRIGGER_TEXT = "请在下图依次点击"
+EARLY_SUBMIT_RE = re.compile(r"提\s*前\s*交\s*卷")
 QUESTION_MARK_RE = re.compile(r"[?？]\s*$")
 QUESTION_INDEX_RE = re.compile(r"第\s*\d+\s*/\s*\d+\s*题")
+WRONG_ANSWER_FEEDBACK_RE = re.compile(r"别\s*气\s*馁")
 IGNORED_OPTION_RE = re.compile(
     r"(当前得分|得分超过|规则说明|使用邀请码|小电视校长|^\d+\s*分$)"
 )
@@ -24,8 +26,8 @@ def detect_quiz_page(lines: list[OcrLine]) -> str | None:
     """判断 OCR 结果是否属于正在进行的转正答题流程。
 
     返回命中的页面特征文字；没有命中时返回 ``None``。正常题目使用稳定的
-    “第 X/Y 题”题号标记判断，验证码也属于答题流程，必须避免从该页面重复执行
-    “我的 -> 挑战转正答题”导航。
+    “第 X/Y 题”题号标记判断；验证码和包含“提前交卷”的选区/计分页也属于答题
+    流程，必须避免从这些页面重复执行“我的 -> 挑战转正答题”导航。
     """
     for line in lines:
         if QUESTION_INDEX_RE.search(line.text):
@@ -34,10 +36,85 @@ def detect_quiz_page(lines: list[OcrLine]) -> str | None:
         if CAPTCHA_TRIGGER_TEXT in line.text:
             LOGGER.debug("答题页面判断命中验证码标记：text=%s", line.text)
             return line.text
+        if EARLY_SUBMIT_RE.search(line.text):
+            LOGGER.debug("答题页面判断命中提前交卷标记：text=%s", line.text)
+            return line.text
     LOGGER.debug(
-        "答题页面判断未命中特征：ocr_lines=%d expected=题号或验证码标记",
+        "答题页面判断未命中特征：ocr_lines=%d "
+        "expected=题号、验证码或提前交卷标记",
         len(lines),
     )
+    return None
+
+
+def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
+    """返回已经显示“别气馁”反馈的选项索引。
+
+    B 站答错后不会立即翻题，而是把被点击选项的文案替换为“别气馁，……”。
+    该反馈必须和普通的“页面尚未翻题”区分，命中的索引供主流程排除，防止再次
+    选择已经确认错误的选项。
+    """
+    indices = {
+        index
+        for index, option in enumerate(options)
+        if WRONG_ANSWER_FEEDBACK_RE.search(option.text)
+    }
+    if indices:
+        LOGGER.debug(
+            "识别到答错反馈选项：indices=%s texts=%s",
+            sorted(indices),
+            [options[index].text for index in sorted(indices)],
+        )
+    return indices
+
+
+def detect_early_submit(
+    lines: list[OcrLine],
+    screen_height: int,
+) -> OcrLine | None:
+    """返回屏幕底部的“提前交卷”OCR 行，没有命中时返回 ``None``。
+
+    只接受顶部坐标位于屏幕高度 55% 以下的匹配项，避免把题目或说明文字中偶然出现
+    的“提前交卷”误当成按钮。多个匹配项取位置最低的一项，对应用户可见的底部操作。
+    """
+    minimum_top = screen_height * 0.55
+    matches = [
+        line
+        for line in lines
+        if line.top >= minimum_top and EARLY_SUBMIT_RE.search(line.text)
+    ]
+    if not matches:
+        return None
+    target = max(matches, key=lambda line: line.top)
+    LOGGER.debug(
+        "识别到页面底部提前交卷入口：text=%s top=%d bottom=%d "
+        "minimum_top=%.1f",
+        target.text,
+        target.top,
+        target.bottom,
+        minimum_top,
+    )
+    return target
+
+
+def next_retry_option_index(
+    option_count: int,
+    excluded_indices: set[int],
+    last_clicked_index: int | None,
+) -> int | None:
+    """选择答错后的下一个未尝试选项索引。
+
+    从上次点击位置的下一项开始循环查找，跳过所有已确认错误的索引；进程刚启动、
+    不知道上次点击位置时从第一项开始。没有剩余选项时返回 ``None``。这里采用
+    固定顺序而非再次请求模型或随机选择，便于从日志复核每次重试。
+    """
+    if option_count <= 0:
+        return None
+    start = 0 if last_clicked_index is None else last_clicked_index + 1
+    for offset in range(option_count):
+        index = (start + offset) % option_count
+        if index not in excluded_indices:
+            return index
     return None
 
 
@@ -118,12 +195,21 @@ def extract_quiz(
 def quiz_payload(
     question_lines: list[OcrLine],
     options: list[OcrLine],
+    excluded_option_indices: set[int] | None = None,
 ) -> dict[str, Any]:
-    """构造传给答题模型的最小题目数据，避免把坐标等无关信息传入模型。"""
+    """构造传给答题模型的最小题目数据。
+
+    ``excluded_option_indices`` 中的原始选项索引不会发送给模型，其他选项仍保留
+    屏幕中的原始索引，确保模型返回值可直接映射回 OCR 坐标。该机制用于排除已经
+    收到“别气馁”反馈的错误选项。
+    """
+    excluded = excluded_option_indices or set()
     return {
         "question": "".join(line.text for line in question_lines),
         "options": [
-            {"index": index, "text": line.text} for index, line in enumerate(options)
+            {"index": index, "text": line.text}
+            for index, line in enumerate(options)
+            if index not in excluded
         ],
     }
 

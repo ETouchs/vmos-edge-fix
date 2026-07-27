@@ -47,7 +47,8 @@ python3 bilibili/quiz/main.py
 
 脚本始终先按包名启动 B 站，不指定具体 Activity；启动后会用 OCR 判断当前是否已在
 答题流程。若命中“第 X/Y 题”或验证码页面特征，会直接进入处理循环，不再重复点击
-“我的”和“挑战转正答题”。
+“我的”和“挑战转正答题”。确认不在答题流程时，脚本才会启动
+`tv.danmaku.bili.MainActivityV2`，等待主页面稳定后继续导航。
 
 需要只截图、OCR，不调用模型也不点击答案时，修改 `config.yaml`：
 
@@ -60,7 +61,8 @@ execution:
   once: true
 ```
 
-`navigation.skip: true` 只会跳过未处于答题页时的导航点击，不会跳过按包名启动 B 站。
+`navigation.skip: true` 只会跳过启动 `MainActivityV2` 后的 App 内导航点击，不会
+跳过按包名启动 B 站、答题页判断和不在答题页时的主页面回退。
 
 需要审查接口选择器回退、OCR 行数等细节时，将 `logging.level` 改为 `DEBUG`。
 VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云机外 HTTP
@@ -72,3 +74,10 @@ VMOS 请求地址由 `device.device_host` 与 `device.device_id` 按官方“云
 `execution.retry_interval_range` 等待后重试，避免无间隔请求设备或模型。
 
 验证码页面当前只记录 OCR 上下文，不会自动识别或点击。
+
+同一题再次出现时，脚本会区分“仍在等待翻题”和“已经答错”：只有未出现明确反馈时
+才随机等待；若选项变成“别气馁，……”，脚本会排除已经答错的选项，不再调用模型，
+按原选项顺序直接点击下一个尚未尝试的选项。
+
+如果 OCR 在页面底部识别到“提前交卷”，脚本会优先按该文字框坐标直接点击，不再解析
+或回答当前题目；`dry_run: true` 时只记录命中信息，不执行点击。
