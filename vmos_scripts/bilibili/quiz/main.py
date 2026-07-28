@@ -19,6 +19,7 @@ if __package__ in (None, ""):
 from bilibili.helper import BilibiliApp  # noqa: E402
 from bilibili.quiz.helper import (  # noqa: E402
     CAPTCHA_TRIGGER_TEXT,
+    MAX_CAPTCHA_ATTEMPTS,
     ModelAnswer,
     QuizAnswerModel,
     QuizConfig,
@@ -202,6 +203,8 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
     last_clicked_option_index: int | None = None
     attempted_option_indices: set[int] = set()
     captcha_active = False
+    captcha_attempt_count = 0
+    captcha_last_trigger: str = ""
     while True:
         # 首轮立即识别；后续等待均由上一轮的成功、失败或跳过分支显式触发，
         # 循环入口不统一休眠，便于从日志判断真实等待原因。
@@ -217,17 +220,54 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
                 len(lines),
             )
             screen_text = "\n".join(line.text for line in lines)
-            # 验证码停留期间只处理一次，防止每轮输出大量重复日志。
+            # 验证码处理：支持刷新重试和目标字变化检测。
             if CAPTCHA_TRIGGER_TEXT in screen_text:
-                if not captcha_active:
-                    handle_captcha(
-                        CAPTCHA_TRIGGER_TEXT,
-                        screen_text,
-                        lines,
-                        width,
-                        height,
+                # 提取当前验证码触发行的完整文本，用于检测目标字是否变化。
+                current_trigger = ""
+                for line in lines:
+                    if CAPTCHA_TRIGGER_TEXT in line.text:
+                        current_trigger = line.text
+                        break
+
+                # 如果已处理过但目标字发生了变化（刷新后新验证码），
+                # 重置状态以重新分析。
+                if captcha_active and current_trigger != captcha_last_trigger:
+                    logging.info(
+                        "验证码目标字已变化，重置状态重新分析："
+                        "旧=%s 新=%s",
+                        captcha_last_trigger,
+                        current_trigger,
                     )
-                    captcha_active = True
+                    captcha_active = False
+
+                if not captcha_active:
+                    if captcha_attempt_count >= MAX_CAPTCHA_ATTEMPTS:
+                        logging.error(
+                            "验证码重试次数已达上限 %d，不再自动处理；"
+                            "请手动完成验证码",
+                            captcha_attempt_count,
+                        )
+                        captcha_active = True
+                    else:
+                        captcha_ok = handle_captcha(
+                            CAPTCHA_TRIGGER_TEXT,
+                            screen_text,
+                            lines,
+                            width,
+                            height,
+                            device,
+                            config.click.jitter,
+                        )
+                        captcha_attempt_count += 1
+                        captcha_last_trigger = current_trigger
+                        if captcha_ok:
+                            captcha_active = True
+                        logging.info(
+                            "验证码处理结果：success=%s attempt=%d/%d",
+                            captcha_ok,
+                            captcha_attempt_count,
+                            MAX_CAPTCHA_ATTEMPTS,
+                        )
                 else:
                     logging.info("验证码页面仍然存在，本轮不重复调用处理脚本")
                 if config.execution.once:
@@ -243,6 +283,8 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
                 )
                 continue
             captcha_active = False
+            captcha_attempt_count = 0
+            captcha_last_trigger = ""
 
             # “提前交卷”是页面级动作，优先级高于题目解析和模型决策。只在 OCR
             # 明确命中屏幕底部按钮时点击，避免继续回答本页题目。

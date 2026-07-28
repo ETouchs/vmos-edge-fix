@@ -1,7 +1,7 @@
 """哔哩哔哩转正答题任务的内部封装。"""
 
 from .answer_model import ModelAnswer, QuizAnswerModel
-from .captcha import handle_captcha
+from .captcha import MAX_CAPTCHA_ATTEMPTS, handle_captcha
 from .config import QuizConfig, load_config
 from .quiz import (
     CAPTCHA_TRIGGER_TEXT,
@@ -16,6 +16,7 @@ from .quiz import (
 from .timing import wait_random_interval
 
 __all__ = [
+    "MAX_CAPTCHA_ATTEMPTS",
     "ModelAnswer",
     "CAPTCHA_TRIGGER_TEXT",
     "QuizAnswerModel",
