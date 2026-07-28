@@ -549,9 +549,14 @@ const getSelectedModel = (): AdiWithUpload | null => {
   )
 }
 
+const getAvailableModels = (): AdiWithUpload[] => {
+  return [...allAvailableModels.value]
+}
+
 defineExpose({
   reload,
-  getSelectedModel
+  getSelectedModel,
+  getAvailableModels
 })
 </script>
 

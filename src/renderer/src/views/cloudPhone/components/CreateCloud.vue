@@ -424,10 +424,11 @@ import { CONFIG_KEYS } from '@shared/constant'
 import axios from 'axios'
 import ImageSelect from './ImageSelect.vue'
 import MachineSettingsSelector from './MachineSettingsSelector.vue'
-import type { AdiWithUpload, MachineModelChangePayload } from './machineSettings.types'
+import type { MachineModelChangePayload } from './machineSettings.types'
 import store from 'store'
 import { useI18n } from 'vue-i18n'
 import { useLocale } from '@renderer/hooks/useLocale'
+import { addIpv4Offset, buildShuffledCycle } from '../utils/randomModelAllocation'
 
 const { t } = useI18n()
 const { isZhCN } = useLocale()
@@ -928,44 +929,52 @@ const handleSubmit = async () => {
   try {
     createLoading()
     // 2️⃣ 校验 ADI / Image 是否已上传
-    const uploads: {
-      adi?: AdiWithUpload
-      image?: Image
-    } = {}
     const adi = machineSelectorRef.value?.getSelectedModel() ?? null
+    const isRandomBatch =
+      createCloudForm.device_type === 'real' &&
+      createCloudForm.machine_mode === 'random' &&
+      createCloudForm.count > 1
+    const assignedAdis = isRandomBatch
+      ? buildShuffledCycle(
+          machineSelectorRef.value?.getAvailableModels() ?? [],
+          createCloudForm.count
+        )
+      : adi
+        ? [adi]
+        : []
 
-    if (createCloudForm.device_type === 'real' && !adi) {
+    if (createCloudForm.device_type === 'real' && assignedAdis.length === 0) {
       if (createCloudForm.machine_mode === 'random') {
         throw new Error(t('cloudPhone.noAvailableModelTemplates'))
       }
       throw new Error(t('cloudPhone.selectModel'))
     }
 
-    if (adi && !adi.isUploaded) {
-      uploads.adi = adi
-    }
-
     const image = imageSelectRef.value?.getSelectedImage()
+    const adisToUpload = Array.from(
+      new Map(
+        assignedAdis
+          .filter((item) => !item.isUploaded)
+          .map((item) => [`${item.name}\u0000${item.pwd}`, item])
+      ).values()
+    )
 
-    if (image && !image.isUploaded) {
-      uploads.image = image
-    }
-    // 上传 adi
-    if (uploads.adi) {
+    // 上传本次随机序列中主机尚未拥有的 ADI，同一模板只上传一次
+    for (const targetAdi of adisToUpload) {
       loadingInstance?.setText(t('cloudPhone.uploadingModelTemplateToHost'))
       const res = await ipc.invoke<Adi>(ADI_EVENTS.UPLOAD_ADI_TO_HOST, {
-        adi: toRaw(uploads.adi),
+        adi: toRaw(targetAdi),
         host: toRaw(host.value)
       })
       if (!res.success) {
         throw new Error(res.error || t('cloudPhone.uploadModelTemplateFailed'))
       }
     }
-    //
-    if (uploads.image) {
+
+    if (image && !image.isUploaded) {
       loadingInstance?.setText(t('cloudPhone.uploadingImageToHost'))
       const res = await ipc.invoke<Image>(IMAGES_EVENTS.UPLOAD_IMAGE_TO_HOST, {
-        image: toRaw(uploads.image),
+        image: toRaw(image),
         host: toRaw(host.value)
       })
       if (!res.success) {
@@ -1059,13 +1068,30 @@ const handleSubmit = async () => {
       }
     })
 
-    await request.post(
-      buildApiUrl(host.value?.ip || '', API_CONFIG.PATHS.CREATE_CLOUD_PHONE),
-      submitData,
-      {
-        timeout: 60 * 1000
+    const createUrl = buildApiUrl(host.value?.ip || '', API_CONFIG.PATHS.CREATE_CLOUD_PHONE)
+
+    if (isRandomBatch) {
+      const itemSubmitDataList = assignedAdis.map((targetAdi, index) => ({
+        ...submitData,
+        count: 1,
+        user_name: getPreviewName(index + 1),
+        adiName: targetAdi.name,
+        adiPass: targetAdi.pwd,
+        macvlan_start_ip: createCloudForm.bool_macvlan
+          ? addIpv4Offset(createCloudForm.macvlan_start_ip, index)
+          : submitData.macvlan_start_ip
+      }))
+
+      for (const itemSubmitData of itemSubmitDataList) {
+        await request.post(createUrl, itemSubmitData, {
+          timeout: 60 * 1000
+        })
       }
-    )
+    } else {
+      await request.post(createUrl, submitData, {
+        timeout: 60 * 1000
+      })
+    }
 
     store.set(CREATE_CLOUD_FORM_KEY, submitData)
 
@@ -1274,4 +1300,3 @@ defineExpose({
   width: 120px;
 }
 </style>
-
