@@ -102,7 +102,9 @@
           :groups="proxyGroups"
           :proxies="proxyList"
           :placeholder="t('cloudPhone.selectProxyPlaceholder')"
+          show-usage
           @change="handleProxyChange"
+          @usage-detail="handleUsageDetail"
         />
       </el-form-item>
       <el-form-item :label="t('cloudPhone.exitInfo')" prop="proxyInfo" v-if="checkVisible">
@@ -270,6 +272,7 @@
       </div>
     </template>
   </VmosDialog>
+  <ProxyUsageDialog ref="usageDialogRef" />
 </template>
 <script setup lang="ts">
 import { ref, toRaw, computed } from 'vue'
@@ -289,6 +292,7 @@ import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
+import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -316,6 +320,7 @@ const currentProxy = ref<any>({
 const proxyList = ref<Proxy[]>([])
 const proxyGroups = ref<Group[]>([])
 const formRef = ref<InstanceType<typeof ElForm>>()
+const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const checking = ref(false)
 const checkStrategy = ref<string>('default')
 // 所有协议都支持检测
@@ -355,6 +360,9 @@ const handleProxyLinkClick = () => {
 }
 const handleProxyChange = () => {
   testResult.value = null
+}
+const handleUsageDetail = (proxy: Proxy) => {
+  usageDialogRef.value?.init(proxy)
 }
 const handleCheckProxy = async () => {
   if (checking.value || loading.value) return
@@ -560,6 +568,19 @@ const handleSave = () => {
           }
         )
 
+        if (proxy && currentDevice.value) {
+          try {
+            const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
+              proxyId: proxy.id,
+              device: toRaw(currentDevice.value)
+            })
+            if (!bindingRes.success)
+              console.warn('[SetProxy] Failed to record proxy binding', bindingRes.error)
+          } catch (error) {
+            console.warn('[SetProxy] Failed to record proxy binding', error)
+          }
+        }
+
         let isCountryChanged = false
 
         if (checkVisible.value && proxyForm.value.ipSimulatorDisabled) {
@@ -724,6 +745,17 @@ const getProxy = async () => {
   }
 }
 
+const refreshProxyUsage = async () => {
+  try {
+    const reconcileRes = await ipc.invoke(PROXY_EVENTS.RECONCILE_BINDINGS)
+    if (!reconcileRes.success || !visible.value) return
+    const proxyRes = await ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES)
+    if (proxyRes.success) proxyList.value = proxyRes.data || []
+  } catch (error) {
+    console.warn('[SetProxy] Failed to refresh proxy usage', error)
+  }
+}
+
 const getCheckStrategy = async () => {
   const res = await ipc.invoke<any>(
     CONFIG_EVENTS.GET_CONFIGS,
@@ -744,7 +776,9 @@ const handleCheckStrategyChange = () => {
 
 const init = (device: Device) => {
   currentDevice.value = device
-  getProxy()
+  void getProxy().finally(() => {
+    void refreshProxyUsage()
+  })
   getCheckStrategy()
 
   visible.value = true

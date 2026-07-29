@@ -9,12 +9,13 @@ import { ConfigManager } from './ConfigManager'
 import { CONFIG_KEYS } from '@shared/constant'
 import path from 'path'
 import fs from 'fs'
+import { ProxyUsageManager } from './ProxyUsageManager'
 
 export class DeviceManager extends BaseManager {
   private configManager: ConfigManager
   private deviceDao: DeviceDao
 
-  constructor(config: ConfigManager) {
+  constructor(config: ConfigManager, private readonly proxyUsageManager?: ProxyUsageManager) {
     super()
     this.configManager = config
     this.deviceDao = new DeviceDao(this.dbInstance)
@@ -281,6 +282,7 @@ export class DeviceManager extends BaseManager {
         // --- 删除（本地有，但接口已不存在）---
         for (const local of existingDevices) {
           if (!apiIdSet.has(local.id)) {
+            this.proxyUsageManager?.markDevicesDeleted([local])
             this.deviceDao.delete(local.id)
             deletedDevices.push(local)
           }
@@ -386,6 +388,7 @@ export class DeviceManager extends BaseManager {
       })
 
       if (deletedDevices.length > 0) {
+        this.proxyUsageManager?.markDevicesDeleted(deletedDevices)
         const duration = Date.now() - startTime
         logger.info(
           `[DeviceManager] deleteByHostIp success: deleted ${deletedDevices.length} devices, duration=${duration}ms`
@@ -450,6 +453,7 @@ export class DeviceManager extends BaseManager {
       })
 
       if (offlineDevices.length > 0) {
+        this.proxyUsageManager?.markDevicesDeleted(offlineDevices)
         const duration = Date.now() - startTime
         logger.info(
           `[DeviceManager] clearOfflineByHost success: deleted ${offlineDevices.length} offline devices, duration=${duration}ms`
@@ -573,6 +577,8 @@ export class DeviceManager extends BaseManager {
             this.dbInstance.transaction(() => {
               data.list.forEach((item: any) => {
                 if (item?.db_id) {
+                  const localDevice = hostDevices.find((device) => device.db_id === item.db_id)
+                  if (localDevice) this.proxyUsageManager?.markDevicesDeleted([localDevice])
                   this.deviceDao.delete(item.db_id)
                 }
               })

@@ -9,6 +9,7 @@ import { ConfigManager } from './modules/ConfigManager'
 import { ImageManager } from './modules/ImageManager'
 import { AdiManager } from './modules/AdiManager'
 import { ProxyManager } from './modules/ProxyManager'
+import { ProxyUsageManager } from './modules/ProxyUsageManager'
 import { GroupControlManager } from './modules/GroupControlManager'
 import { MediaMtxManager } from './modules/MediaMtxManager'
 import { AutomationScriptManager } from './modules/AutomationScriptManager'
@@ -29,6 +30,7 @@ class Managers {
   public readonly imageManager: ImageManager
   public readonly adiManager: AdiManager
   public readonly proxyManager: ProxyManager
+  public readonly proxyUsageManager: ProxyUsageManager
   public readonly groupControlManager: GroupControlManager
   public readonly mediaMtxManager: MediaMtxManager
   public readonly automationScriptManager: AutomationScriptManager
@@ -40,6 +42,7 @@ class Managers {
     // 按照依赖顺序初始化
     this.adiManager = new AdiManager()
     this.proxyManager = new ProxyManager()
+    this.proxyUsageManager = new ProxyUsageManager()
     this.mediaMtxManager = new MediaMtxManager()
     this.automationScriptManager = new AutomationScriptManager()
     this.customSceneManager = new CustomSceneManager(this.configManager)
@@ -47,7 +50,7 @@ class Managers {
     this.customSceneManager.setActiveSceneChecker((sceneId) =>
       this.sceneProcessManager.hasActiveScene(sceneId)
     )
-    this.deviceManager = new DeviceManager(this.configManager)
+    this.deviceManager = new DeviceManager(this.configManager, this.proxyUsageManager)
     this.hostManager = new HostManager(this.deviceManager)
     this.groupManager = new GroupManager(this.hostManager, this.deviceManager, this.proxyManager)
     this.imageManager = new ImageManager(this.configManager)
@@ -73,6 +76,7 @@ export const configManager = managers.configManager
 export const imageManager = managers.imageManager
 export const adiManager = managers.adiManager
 export const proxyManager = managers.proxyManager
+export const proxyUsageManager = managers.proxyUsageManager
 export const groupControlManager = managers.groupControlManager
 export const mediaMtxManager = managers.mediaMtxManager
 export const automationScriptManager = managers.automationScriptManager

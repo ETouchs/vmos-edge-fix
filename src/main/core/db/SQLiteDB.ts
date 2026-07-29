@@ -375,6 +375,11 @@ export class SQLiteDB {
         } catch {
           // 旧配置格式异常时由 parseVisibleNavMenus 使用默认菜单兜底。
         }
+      },
+
+      // v11: proxy_device_bindings is created by ensureTablesExist.
+      11: () => {
+        // Keep migration entry so user_version is advanced for existing databases.
       }
     }
 

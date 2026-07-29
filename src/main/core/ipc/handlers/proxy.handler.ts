@@ -1,8 +1,12 @@
 import { handle } from '../IpcBus'
-import { PROXY_EVENTS, type ProxyBatchCheckResult } from '@shared/ipc/proxy.types'
+import {
+  PROXY_EVENTS,
+  type ProxyBatchCheckResult,
+  type ProxyBindingReconcileResult
+} from '@shared/ipc/proxy.types'
 import { logger } from '../../logger'
-import { configManager, proxyManager } from '../../store/managers'
-import type { Proxy, ProxyTestHistory } from '@shared/ipc/data.types'
+import { configManager, proxyManager, proxyUsageManager } from '../../store/managers'
+import type { Device, Proxy, ProxyDeviceBinding, ProxyTestHistory } from '@shared/ipc/data.types'
 import { isAxiosError } from '@shared/api/request'
 import { dialog } from 'electron'
 import fs from 'fs'
@@ -54,7 +58,7 @@ export function registerProxyHandlers() {
   handle<void, Proxy[]>(PROXY_EVENTS.GET_PROXIES, async () => {
     logger.debug('[ProxyHandler] GET_PROXIES request')
     try {
-      const proxies = proxyManager.getProxies()
+      const proxies = proxyUsageManager.attachSummaries(proxyManager.getProxies())
       logger.info(`[ProxyHandler] GET_PROXIES success: count=${proxies.length}`)
       return {
         success: true,
@@ -71,7 +75,7 @@ export function registerProxyHandlers() {
     async (options) => {
       logger.debug('[ProxyHandler] QUERY_PROXIES request:', options)
       try {
-        const proxies = proxyManager.queryProxies(options)
+        const proxies = proxyUsageManager.attachSummaries(proxyManager.queryProxies(options))
         logger.info(`[ProxyHandler] QUERY_PROXIES success: count=${proxies.length}`)
         return {
           success: true,
@@ -99,14 +103,14 @@ export function registerProxyHandlers() {
   })
 
   // 添加代理
-  handle<Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>, void>(
+  handle<Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>, Proxy>(
     PROXY_EVENTS.ADD_PROXY,
     async (proxy) => {
       logger.info('[ProxyHandler] ADD_PROXY request:', proxy)
       try {
-        await proxyManager.addProxy(proxy)
+        const addedProxy = await proxyManager.addProxy(proxy)
         logger.info('[ProxyHandler] ADD_PROXY success')
-        return { success: true }
+        return { success: true, data: addedProxy }
       } catch (error) {
         return handleError(error)
       }
@@ -204,6 +208,46 @@ export function registerProxyHandlers() {
       proxyManager.deleteProxy(id)
       logger.info('[ProxyHandler] DELETE_PROXY success')
       return { success: true }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
+  handle<{ proxyId: string; device: Device }, void>(
+    PROXY_EVENTS.BIND_DEVICE,
+    async ({ proxyId, device }) => {
+      try {
+        proxyUsageManager.bindDevice(proxyId, device)
+        return { success: true }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ device: Device; status?: 'closed' | 'replaced' }, void>(
+    PROXY_EVENTS.UNBIND_DEVICE,
+    async ({ device, status }) => {
+      try {
+        proxyUsageManager.unbindDevice(device, status || 'closed')
+        return { success: true }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<string, ProxyDeviceBinding[]>(PROXY_EVENTS.GET_USAGE_DETAIL, async (proxyId) => {
+    try {
+      return { success: true, data: proxyUsageManager.getUsageDetail(proxyId) }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
+  handle<void, ProxyBindingReconcileResult>(PROXY_EVENTS.RECONCILE_BINDINGS, async () => {
+    try {
+      return { success: true, data: await proxyUsageManager.reconcileBindings() }
     } catch (error) {
       return handleError(error)
     }

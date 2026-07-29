@@ -141,6 +141,30 @@ export interface Proxy {
   lastCheckError?: string
   lastCheckTime?: number
   createTime: number
+  usageSummary?: ProxyUsageSummary
+}
+
+export type ProxyBindingStatus = 'active' | 'closed' | 'replaced' | 'deleted'
+
+export interface ProxyUsageSummary {
+  historicalBindingCount: number
+  currentBindingCount: number
+}
+
+export interface ProxyDeviceBinding {
+  id: string
+  proxyId: string
+  deviceKey: string
+  deviceId: string
+  hostId?: string
+  hostIp?: string
+  deviceName: string
+  hostName?: string
+  status: ProxyBindingStatus
+  firstBoundAt: number
+  lastBoundAt: number
+  lastVerifiedAt?: number
+  endedAt?: number
 }
 
 export interface ProxyTestHistory {

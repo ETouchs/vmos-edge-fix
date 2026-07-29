@@ -90,7 +90,6 @@
               <el-icon class="el-icon--left"><Refresh /></el-icon>
               {{ t('common.reset') }}
             </el-button>
-
             <el-button type="primary" plain @click="showAddDialog">
               <el-icon class="el-icon--left"><Plus /></el-icon>
               {{ t('proxy.addProxy') }}
@@ -115,6 +114,9 @@
                     :disabled="filteredProxies.length === 0 || batchTesting"
                   >
                     {{ selection.length ? t('proxy.testSelected') : t('proxy.testAll') }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="refresh-usage" :disabled="usageRefreshing">
+                    {{ t('proxy.refreshUsage') }}
                   </el-dropdown-item>
                   <el-dropdown-item command="import-protocol">
                     {{ t('proxy.protocolImport') }}
@@ -158,6 +160,7 @@
     <ImportProxySourceDialog ref="importSourceDialogRef" @imported="handleImportDialogSuccess" />
     <ProxyBatchTestDialog ref="batchTestDialogRef" />
     <ProxyTestHistoryDialog ref="testHistoryDialogRef" />
+    <ProxyUsageDialog ref="usageDialogRef" />
     <VmosDialog
       v-model="moveDialogVisible"
       :title="t('proxy.moveToGroup')"
@@ -192,7 +195,7 @@
 
 <script setup lang="tsx">
 defineOptions({ name: 'Proxy' })
-import { ref, computed, reactive, onMounted } from 'vue'
+import { ref, computed, reactive, onActivated, onMounted } from 'vue'
 import {
   Plus,
   Search,
@@ -204,13 +207,22 @@ import {
   Folder,
   MoreFilled
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox, ElForm, ElButton, ElTag, TableV2FixedDir } from 'element-plus'
+import {
+  ElMessage,
+  ElMessageBox,
+  ElForm,
+  ElButton,
+  ElTag,
+  ElTooltip,
+  TableV2FixedDir
+} from 'element-plus'
 import VmosTable from '@renderer/components/table/index.vue'
 import ProxyDialog from './components/ProxyDialog.vue'
 import ImportProxyDialog from './components/ImportProxyDialog.vue'
 import ImportProxySourceDialog from './components/ImportProxySourceDialog.vue'
 import ProxyBatchTestDialog from './components/ProxyBatchTestDialog.vue'
 import ProxyTestHistoryDialog from './components/ProxyTestHistoryDialog.vue'
+import ProxyUsageDialog from './components/ProxyUsageDialog.vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { DATA_EVENTS, type Group, type Proxy } from '@shared/ipc/data.types'
@@ -227,6 +239,7 @@ const importDialogRef = ref<InstanceType<typeof ImportProxyDialog>>()
 const importSourceDialogRef = ref<InstanceType<typeof ImportProxySourceDialog>>()
 const batchTestDialogRef = ref<InstanceType<typeof ProxyBatchTestDialog>>()
 const testHistoryDialogRef = ref<InstanceType<typeof ProxyTestHistoryDialog>>()
+const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const searchFormRef = ref<InstanceType<typeof ElForm>>()
 const searchForm = reactive({
   name: '',
@@ -242,6 +255,7 @@ const selectedGroupId = ref(ALL_GROUPS)
 const moveDialogVisible = ref(false)
 const moveTargetGroupId = ref('')
 const moveLoading = ref(false)
+const usageRefreshing = ref(false)
 
 // ==========================================
 // 计算属性
@@ -289,9 +303,33 @@ const columns = computed(() => [
     key: 'name',
     dataKey: 'name',
     title: t('proxy.columnName'),
-    width: 150,
+    width: 180,
     flexGrow: 1,
-    cellRenderer: ({ cellData }) => <CopyText text={cellData} />
+    cellRenderer: ({ cellData, rowData }) => {
+      const usage = rowData?.usageSummary || { historicalBindingCount: 0, currentBindingCount: 0 }
+      const hasUsage = Boolean(usage.historicalBindingCount || usage.currentBindingCount)
+      const usageTooltip = `${t('proxy.historicalBinding', {
+        count: usage.historicalBindingCount
+      })}，${t('proxy.currentBinding', { count: usage.currentBindingCount })}`
+      return (
+        <div class="proxy-name-cell">
+          <CopyText text={cellData} />
+          <ElTooltip content={usageTooltip} placement="top">
+            <button
+              type="button"
+              class="proxy-name-usage"
+              disabled={!hasUsage}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (hasUsage) handleUsageDetail(rowData)
+              }}
+            >
+              ({usage.historicalBindingCount},{usage.currentBindingCount})
+            </button>
+          </ElTooltip>
+        </div>
+      )
+    }
   },
   {
     key: 'protocol',
@@ -562,6 +600,34 @@ const handleTestHistory = (proxy: Proxy) => {
   testHistoryDialogRef.value?.init(proxy)
 }
 
+const handleUsageDetail = (proxy: Proxy) => {
+  usageDialogRef.value?.init(proxy)
+}
+
+const handleRefreshUsage = async (silent = false) => {
+  if (usageRefreshing.value) return
+  usageRefreshing.value = true
+  try {
+    const res = await ipc.invoke(PROXY_EVENTS.RECONCILE_BINDINGS)
+    if (!res.success) throw new Error(res.error || t('proxy.refreshUsageFailed'))
+    await loadProxies()
+    if (!silent) ElMessage.success(t('proxy.refreshUsageSuccess'))
+  } catch (error) {
+    if (!silent)
+      ElMessage.error(error instanceof Error ? error.message : t('proxy.refreshUsageFailed'))
+  } finally {
+    usageRefreshing.value = false
+  }
+}
+
+let lastAutoRefreshAt = 0
+const autoRefreshUsage = () => {
+  const now = Date.now()
+  if (now - lastAutoRefreshAt < 2000) return
+  lastAutoRefreshAt = now
+  void handleRefreshUsage(true)
+}
+
 /**
  * 加载代理列表
  */
@@ -790,6 +856,9 @@ const handleMoreCommand = (command: string) => {
     case 'batch-test':
       handleBatchTest()
       break
+    case 'refresh-usage':
+      handleRefreshUsage()
+      break
     case 'import-protocol':
       triggerImport()
       break
@@ -845,7 +914,10 @@ const handleImportDialogSuccess = () => {
 onMounted(async () => {
   await loadGroups()
   await loadProxies()
+  autoRefreshUsage()
 })
+
+onActivated(autoRefreshUsage)
 </script>
 
 <style scoped lang="scss">
@@ -1037,6 +1109,40 @@ onMounted(async () => {
   flex-direction: column;
 }
 .proxy-table {
+  :deep(.proxy-name-cell) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+
+    .copy-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  :deep(.proxy-name-usage) {
+    flex-shrink: 0;
+    padding: 0;
+    border: 0;
+    color: var(--el-color-primary);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+
+    &:disabled {
+      color: var(--el-text-color-placeholder);
+      cursor: default;
+      text-decoration: none;
+    }
+  }
+
   :deep(.check-status) {
     display: flex;
     flex-direction: column;

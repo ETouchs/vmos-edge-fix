@@ -91,7 +91,7 @@ export class ProxyManager extends BaseManager {
    */
   public async addProxy(
     proxy: Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>
-  ): Promise<void> {
+  ): Promise<Proxy> {
     const startTime = Date.now()
     logger.info(`[ProxyManager] addProxy called:`, proxy)
     try {
@@ -127,6 +127,7 @@ export class ProxyManager extends BaseManager {
       this.proxyDao.addProxy(newProxy)
       const duration = Date.now() - startTime
       logger.info(`[ProxyManager] addProxy success: id=${newProxy.id}, duration=${duration}ms`)
+      return newProxy as Proxy
     } catch (error) {
       logger.error('[ProxyManager] addProxy failed:', {
         error,

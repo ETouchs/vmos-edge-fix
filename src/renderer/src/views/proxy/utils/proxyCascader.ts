@@ -1,9 +1,11 @@
-import type { Group, Proxy } from '@shared/ipc/data.types'
+import type { Group, Proxy, ProxyUsageSummary } from '@shared/ipc/data.types'
 
 export interface ProxyCascaderOption {
   value: string
   label: string
   disabled?: boolean
+  type?: 'group' | 'proxy'
+  usageSummary?: ProxyUsageSummary
   children?: ProxyCascaderOption[]
 }
 
@@ -27,12 +29,15 @@ export const buildProxyCascaderOptions = (
       .sort((a, b) => compareText(a.name || '', b.name || ''))
       .map((proxy) => ({
         value: proxy.id,
-        label: `${proxy.name}(${proxy.host}:${proxy.port})`
+        label: `${proxy.name}(${proxy.host}:${proxy.port})`,
+        type: 'proxy' as const,
+        usageSummary: proxy.usageSummary
       }))
 
     return {
       value: group.id,
       label: group.name,
+      type: 'group' as const,
       disabled: children.length === 0,
       children
     }

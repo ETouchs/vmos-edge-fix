@@ -203,6 +203,31 @@ export const PROXY_TEST_HISTORY_SCHEMA: TableSchema = {
   ]
 }
 
+// Proxy-device bindings keep the historical relationship after a device row is removed.
+export const PROXY_DEVICE_BINDINGS_SCHEMA: TableSchema = {
+  name: 'proxy_device_bindings',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'proxyId', type: 'TEXT', notNull: true },
+    { name: 'deviceKey', type: 'TEXT', notNull: true },
+    { name: 'deviceId', type: 'TEXT', notNull: true },
+    { name: 'hostId', type: 'TEXT' },
+    { name: 'hostIp', type: 'TEXT' },
+    { name: 'deviceName', type: 'TEXT', notNull: true },
+    { name: 'hostName', type: 'TEXT' },
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'firstBoundAt', type: 'INTEGER', notNull: true },
+    { name: 'lastBoundAt', type: 'INTEGER', notNull: true },
+    { name: 'lastVerifiedAt', type: 'INTEGER' },
+    { name: 'endedAt', type: 'INTEGER' }
+  ],
+  indexes: [
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_proxy_device_bindings_proxy_device ON proxy_device_bindings(proxyId, deviceKey)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_device_bindings_proxy_status ON proxy_device_bindings(proxyId, status)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_device_bindings_device_status ON proxy_device_bindings(deviceKey, status)'
+  ]
+}
+
 // AutomationScripts 自动化脚本表结构
 export const AUTOMATION_SCRIPTS_SCHEMA: TableSchema = {
   name: 'automation_scripts',
@@ -315,6 +340,7 @@ export const ALL_TABLES: TableSchema[] = [
   IMAGES_SCHEMA,
   PROXIES_SCHEMA,
   PROXY_TEST_HISTORY_SCHEMA,
+  PROXY_DEVICE_BINDINGS_SCHEMA,
   AUTOMATION_SCRIPTS_SCHEMA,
   CUSTOM_SCENES_SCHEMA,
   SCENE_RUNS_SCHEMA,
@@ -352,5 +378,5 @@ export function generateCreateTableSQL(schema: TableSchema): string {
 }
 
 // 数据库版本配置
-export const DB_VERSION = 10 // 当前数据库版本（自定义场景）
+export const DB_VERSION = 11 // v11: 代理历史与当前机器绑定
 export const DB_VERSION_KEY = 'user_version'

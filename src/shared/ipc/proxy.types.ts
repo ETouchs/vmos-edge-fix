@@ -24,7 +24,18 @@ export const PROXY_EVENTS = {
   // 批量检查进度
   BATCH_CHECK_PROGRESS: 'PROXY:BATCH_CHECK_PROGRESS',
   // 获取代理检查历史
-  GET_CHECK_HISTORY: 'PROXY:GET_CHECK_HISTORY'
+  GET_CHECK_HISTORY: 'PROXY:GET_CHECK_HISTORY',
+  GET_USAGE_DETAIL: 'PROXY:GET_USAGE_DETAIL',
+  BIND_DEVICE: 'PROXY:BIND_DEVICE',
+  UNBIND_DEVICE: 'PROXY:UNBIND_DEVICE',
+  RECONCILE_BINDINGS: 'PROXY:RECONCILE_BINDINGS'
+}
+
+export interface ProxyBindingReconcileResult {
+  total: number
+  matched: number
+  unmatched: number
+  failed: number
 }
 
 export interface ProxyBatchCheckProgress {

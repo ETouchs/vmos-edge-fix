@@ -2,6 +2,7 @@ import { toRaw, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ipc, CLOUD_CREATE, CLOUD_CLOSE, CLOUD_ARRANGE } from '@renderer/core/ipc'
 import { DATA_EVENTS, type Device, DeviceState, type Host } from '@shared/ipc/data.types'
+import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import type { TreeNode } from './useCloudTree'
 import { DeviceType } from '@renderer/utils/constant'
 import { getDeviceStateText } from '@renderer/utils/i18n-maps'
@@ -155,6 +156,16 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
           `${API_CONFIG.PATHS.CLOSE_PROXY}/${devices[0].db_id || ''}`
         )
       )
+      try {
+        const unbindRes = await ipc.invoke(PROXY_EVENTS.UNBIND_DEVICE, {
+          device: toRaw(devices[0]),
+          status: 'closed'
+        })
+        if (!unbindRes.success)
+          console.warn('[CloudOperations] Failed to record proxy close', unbindRes.error)
+      } catch (error) {
+        console.warn('[CloudOperations] Failed to record proxy close', error)
+      }
       ElMessage.success(t('common.operationSuccess'))
     } catch (error) {
       const errorMsg = getErrorMessage(error)

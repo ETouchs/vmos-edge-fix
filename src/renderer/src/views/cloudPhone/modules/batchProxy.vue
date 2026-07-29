@@ -126,7 +126,9 @@
                 :proxies="proxyList"
                 :disabled="isFormReadonly"
                 :placeholder="t('cloudPhone.batchProxySelectProxy')"
+                show-usage
                 @update:model-value="(value) => updateDeviceProxy(row.db_id || '', value)"
+                @usage-detail="handleUsageDetail"
               />
             </template>
           </el-table-column>
@@ -175,7 +177,9 @@
               :proxies="proxyList"
               :disabled="isFormReadonly"
               :placeholder="t('cloudPhone.selectProxyPlaceholder')"
+              show-usage
               @change="testResult = null"
+              @usage-detail="handleUsageDetail"
             />
           </el-form-item>
 
@@ -380,6 +384,7 @@
       </div>
     </template>
   </VmosDialog>
+  <ProxyUsageDialog ref="usageDialogRef" />
 </template>
 
 <script setup lang="ts">
@@ -397,6 +402,7 @@ import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { CONFIG_KEYS } from '@shared/constant'
 import { DATA_EVENTS, type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
+import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
 import {
   buildCustomProxyPayload,
   buildProxyPayload,
@@ -416,6 +422,7 @@ const visible = ref(false)
 const mode = ref<Mode>('set')
 const devices = ref<Device[]>([])
 const proxyList = ref<Proxy[]>([])
+const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const proxyGroups = ref<Group[]>([])
 const proxyForm = ref(createDefaultProxyForm())
 const checkStrategy = ref('default')
@@ -436,6 +443,7 @@ const parsedCustomProxy = ref<ParsedProxy | null>(null)
 const customParseError = ref(false)
 const customProxyInfo = ref<Record<string, any> | null>(null)
 let customParseTimer: ReturnType<typeof setTimeout> | undefined
+let customProxySavePromise: Promise<string | undefined> | undefined
 
 const queue = new RequestQueue({ concurrency: 5 })
 const isSetMode = computed(() => mode.value === 'set')
@@ -443,6 +451,9 @@ const isOneToOne = computed(() => assignMode.value === 'one-to-one')
 const showExecutionResult = computed(() => isExecuted.value || taskList.value.length > 0)
 const isFormReadonly = computed(() => isProcessing.value || isExecuted.value)
 const selectedProxy = computed(() => proxyList.value.find((item) => item.id === proxyForm.value.id))
+const handleUsageDetail = (proxy: Proxy) => {
+  usageDialogRef.value?.init(proxy)
+}
 const hasExitInfo = computed(() => {
   if (isOneToOne.value) return true
   if (proxyMode.value === 'custom') return !!customProxyInfo.value
@@ -507,6 +518,7 @@ const resetFormState = () => {
   parsedCustomProxy.value = null
   customParseError.value = false
   customProxyInfo.value = null
+  customProxySavePromise = undefined
 }
 
 const resetExecutionState = () => {
@@ -703,6 +715,7 @@ const enqueueSetProxyTasks = () => {
   const proxyMapSnapshot = { ...deviceProxyMap.value }
   const parsedSnapshot = parsedCustomProxy.value ? { ...parsedCustomProxy.value } : null
   const customInfoSnapshot = customProxyInfo.value ? { ...customProxyInfo.value } : null
+  const customProxyIdPromise = customProxySavePromise
   const restartSnapshot = formSnapshot.ipSimulatorDisabled ? isRestart.value : false
 
   devices.value.forEach((device) => {
@@ -736,6 +749,24 @@ const enqueueSetProxyTasks = () => {
           timeout: task.timeout,
           signal: task.controller.signal
         })
+        if (proxyMode.value === 'select' && deviceForm.id) {
+          try {
+            const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
+              proxyId: deviceForm.id,
+              device: task.meta.device
+            })
+            if (!bindingRes.success)
+              console.warn('[BatchProxy] Failed to record proxy binding', bindingRes.error)
+          } catch (error) {
+            console.warn('[BatchProxy] Failed to record proxy binding', error)
+          }
+        } else if (proxyMode.value === 'custom' && customProxyIdPromise) {
+          void customProxyIdPromise.then((proxyId) => {
+            if (proxyId) {
+              void ipc.invoke(PROXY_EVENTS.BIND_DEVICE, { proxyId, device: task.meta.device })
+            }
+          })
+        }
         return { message: t('cloudPhone.proxySetSuccess') }
       }
     })
@@ -753,17 +784,27 @@ const enqueueCloseProxyTasks = () => {
       meta: { device },
       executor: async (task) => {
         await request.get(task.url, undefined, { signal: task.controller.signal })
+        try {
+          const unbindRes = await ipc.invoke(PROXY_EVENTS.UNBIND_DEVICE, {
+            device: task.meta.device,
+            status: 'closed'
+          })
+          if (!unbindRes.success)
+            console.warn('[BatchProxy] Failed to record proxy close', unbindRes.error)
+        } catch (error) {
+          console.warn('[BatchProxy] Failed to record proxy close', error)
+        }
         return { message: t('cloudPhone.proxyCloseSuccess') }
       }
     })
   })
 }
 
-const saveCustomProxy = () => {
-  if (!parsedCustomProxy.value) return
+const saveCustomProxy = async (): Promise<string | undefined> => {
+  if (!parsedCustomProxy.value) return undefined
   const parsed = parsedCustomProxy.value
-  void ipc
-    .invoke(PROXY_EVENTS.ADD_PROXY, {
+  try {
+    const res = await ipc.invoke<Proxy>(PROXY_EVENTS.ADD_PROXY, {
       name: customProxyName.value || `${parsed.protocol}-${parsed.host}-${parsed.port}`,
       protocol: parsed.protocol,
       host: parsed.host,
@@ -772,7 +813,12 @@ const saveCustomProxy = () => {
       password: parsed.password,
       rawLink: parsed.rawLink
     })
-    .catch(() => ElMessage.warning(t('cloudPhone.proxySavedButFailed')))
+    if (res.success && res.data?.id) return res.data.id
+  } catch {
+    // Keep the remote proxy setting independent from local-library persistence.
+  }
+  ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+  return undefined
 }
 
 const handleSubmit = () => {
@@ -788,8 +834,9 @@ const handleSubmit = () => {
   isExecuted.value = true
   isProcessing.value = true
   if (isSetMode.value) {
+    customProxySavePromise =
+      !isOneToOne.value && proxyMode.value === 'custom' ? saveCustomProxy() : undefined
     enqueueSetProxyTasks()
-    if (!isOneToOne.value && proxyMode.value === 'custom') saveCustomProxy()
   } else {
     enqueueCloseProxyTasks()
   }
@@ -807,6 +854,17 @@ const loadSetModeResources = async () => {
   proxyList.value = proxyRes.data || []
   proxyGroups.value = (groupRes.data || []).filter((group: Group) => group.type === 'proxy')
   checkStrategy.value = configRes.data || 'default'
+}
+
+const refreshProxyUsage = async () => {
+  try {
+    const reconcileRes = await ipc.invoke(PROXY_EVENTS.RECONCILE_BINDINGS)
+    if (!reconcileRes.success || !visible.value || !isSetMode.value) return
+    const proxyRes = await ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES)
+    if (proxyRes.success) proxyList.value = proxyRes.data || []
+  } catch (error) {
+    console.warn('[BatchProxy] Failed to refresh proxy usage', error)
+  }
 }
 
 const handleCheckStrategyChange = () => {
@@ -830,6 +888,7 @@ const init = async (targetMode: Mode, targetDevices: Device[]) => {
     }
   }
   visible.value = true
+  if (targetMode === 'set') void refreshProxyUsage()
 }
 
 defineExpose({ init })
