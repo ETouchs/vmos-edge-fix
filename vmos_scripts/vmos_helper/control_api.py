@@ -244,6 +244,18 @@ class ControlApiClient:
         LOGGER.debug("调用设备坐标点击：x=%d y=%d", x, y)
         self.post("/input/click", {"x": x, "y": y})
 
+    def input_text(self, text: str) -> None:
+        """向当前已聚焦输入框输入文本。
+
+        使用 ``docs/api/vmos-control-api.txt`` 中的 ``POST /input/text``。调用方
+        必须先安全定位并点击目标输入框，避免把文本发送到错误控件。
+        """
+        value = text.strip()
+        if not value:
+            raise ValueError("输入文本不能为空")
+        self.post("/input/text", {"text": value})
+        LOGGER.info("设备文本输入成功：length=%d", len(value))
+
     def screenshot_png(self) -> bytes:
         """通过 ``GET /screenshot/format`` 获取 PNG 截图。"""
         url = f"{self.base_url}{SCREENSHOT_PATH}"

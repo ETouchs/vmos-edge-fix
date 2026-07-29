@@ -56,11 +56,16 @@ export class SceneProcessManager extends BaseManager {
   }
 
   public hasActiveTasks(): boolean {
-    return this.activeRuns.size > 0
+    return [...this.activeRuns.values()].some(
+      (run) => run.queuedTaskIds.length > 0 || run.running.size > 0
+    )
   }
 
   public hasActiveScene(sceneId: string): boolean {
-    return [...this.activeRuns.values()].some((run) => run.record.sceneId === sceneId)
+    return [...this.activeRuns.values()].some(
+      (run) =>
+        run.record.sceneId === sceneId && (run.queuedTaskIds.length > 0 || run.running.size > 0)
+    )
   }
 
   public listRuns(): SceneRunRecord[] {
@@ -261,7 +266,13 @@ export class SceneProcessManager extends BaseManager {
 
   private pump(runId: string): void {
     const run = this.activeRuns.get(runId)
-    if (!run || run.stopping) return
+    if (!run) return
+    // 停止批次时不再补充排队任务，但最后一个子进程退出后仍必须完成批次并从
+    // activeRuns 清理；否则已全部停止的空批次会永久阻止场景删除或重装。
+    if (run.stopping) {
+      this.finishRunIfComplete(runId)
+      return
+    }
     while (run.running.size < run.record.concurrency && run.queuedTaskIds.length > 0) {
       const taskId = run.queuedTaskIds.shift()
       if (taskId) this.startTask(run, taskId)

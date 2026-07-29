@@ -55,6 +55,31 @@
                 <el-dropdown-menu>
                   <el-dropdown-item command="config">编辑配置</el-dropdown-item>
                   <el-dropdown-item command="environment">检测环境</el-dropdown-item>
+                  <template v-for="resource in resourcesForScene(scene.id)" :key="resource.id">
+                    <el-dropdown-item
+                      v-if="resource.actions.includes('view')"
+                      :command="`resource:view:${resource.id}`"
+                      divided
+                    >
+                      查看{{ resource.name }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="resource.actions.includes('import')"
+                      :command="`resource:import:${resource.id}`"
+                      :divided="!resource.actions.includes('view')"
+                    >
+                      导入{{ resource.name }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="resource.actions.includes('export')"
+                      :command="`resource:export:${resource.id}`"
+                      :divided="
+                        !resource.actions.includes('view') && !resource.actions.includes('import')
+                      "
+                    >
+                      导出{{ resource.name }}
+                    </el-dropdown-item>
+                  </template>
                   <el-dropdown-item command="delete" divided>删除场景</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -125,6 +150,7 @@
     <AddSceneDialog ref="addDialogRef" @success="handleSceneImported" />
     <SceneConfigDialog ref="configDialogRef" @updated="loadScenes" />
     <SceneRunDialog ref="runDialogRef" />
+    <SceneResourceDialog ref="resourceDialogRef" />
 
     <vmos-dialog v-model="pythonDialogVisible" title="Python 环境" width="620px">
       <el-form label-position="top">
@@ -237,12 +263,14 @@ import {
   type CustomSceneRecord,
   type PythonEnvironmentStatus,
   type SceneEnvironmentStatus,
+  type SceneResourceManifest,
   type SceneRunRecord,
   type SceneRunStatus
 } from '@shared/ipc/customScene.types'
 import AddSceneDialog from './components/AddSceneDialog.vue'
 import SceneConfigDialog from './components/SceneConfigDialog.vue'
 import SceneRunDialog from './components/SceneRunDialog.vue'
+import SceneResourceDialog from './components/SceneResourceDialog.vue'
 
 defineOptions({ name: 'CustomScenes' })
 
@@ -251,9 +279,11 @@ const scenes = ref<CustomSceneRecord[]>([])
 const runs = ref<SceneRunRecord[]>([])
 const environmentMap = reactive<Record<string, SceneEnvironmentStatus | undefined>>({})
 const iconMap = reactive<Record<string, string | undefined>>({})
+const resourceMap = reactive<Record<string, SceneResourceManifest[] | undefined>>({})
 const addDialogRef = ref<InstanceType<typeof AddSceneDialog>>()
 const configDialogRef = ref<InstanceType<typeof SceneConfigDialog>>()
 const runDialogRef = ref<InstanceType<typeof SceneRunDialog>>()
+const resourceDialogRef = ref<InstanceType<typeof SceneResourceDialog>>()
 const pythonDialogVisible = ref(false)
 const pythonPath = ref('')
 const savingPython = ref(false)
@@ -270,7 +300,11 @@ const loadScenes = async () => {
     if (!result.success) throw new Error(result.error || '读取场景失败')
     scenes.value = result.data || []
     await Promise.all(
-      scenes.value.flatMap((scene) => [checkEnvironment(scene.id, false), loadIcon(scene.id)])
+      scenes.value.flatMap((scene) => [
+        checkEnvironment(scene.id, false),
+        loadIcon(scene.id),
+        loadResources(scene.id)
+      ])
     )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -283,6 +317,16 @@ const loadIcon = async (sceneId: string) => {
   const result = await ipc.invoke<string>(CUSTOM_SCENE_EVENTS.GET_ICON, sceneId)
   iconMap[sceneId] = result.success ? result.data || '' : ''
 }
+
+const loadResources = async (sceneId: string) => {
+  const result = await ipc.invoke<SceneResourceManifest[]>(
+    CUSTOM_SCENE_EVENTS.LIST_RESOURCES,
+    sceneId
+  )
+  resourceMap[sceneId] = result.success ? result.data || [] : []
+}
+
+const resourcesForScene = (sceneId: string) => resourceMap[sceneId] || []
 
 const loadRuns = async () => {
   const result = await ipc.invoke<SceneRunRecord[]>(CUSTOM_SCENE_EVENTS.LIST_RUNS)
@@ -310,12 +354,70 @@ const handleSceneImported = async () => {
 }
 
 const handleCardCommand = async (command: string, scene: CustomSceneRecord) => {
-  if (command === 'config') configDialogRef.value?.open(scene)
-  if (command === 'environment') await checkEnvironment(scene.id)
+  if (command === 'config') {
+    configDialogRef.value?.open(scene)
+    return
+  }
+  if (command === 'environment') {
+    await checkEnvironment(scene.id)
+    return
+  }
+  if (command.startsWith('resource:')) {
+    const [, action, resourceId] = command.split(':')
+    const resource = resourcesForScene(scene.id).find((item) => item.id === resourceId)
+    if (!resource) {
+      ElMessage.error('场景资源声明不存在或已经更新')
+      return
+    }
+    if (action === 'view') {
+      await resourceDialogRef.value?.open(scene, resource)
+      return
+    }
+    if (action === 'import') {
+      const selected = await ipc.invoke<string>(SHARED_EVENTS.SELECT_FILE, {
+        properties: ['openFile'],
+        filters: [{ name: resource.name, extensions: resource.extensions }]
+      })
+      if (!selected.success || !selected.data) return
+      try {
+        await ElMessageBox.confirm(
+          `导入${resource.name}将由场景 Hook 读取当前配置并处理所选文件，可能覆盖现有${resource.name}。`,
+          `确认导入${resource.name}`,
+          { type: 'warning' }
+        )
+        const imported = await ipc.invoke<void>(CUSTOM_SCENE_EVENTS.IMPORT_RESOURCE, {
+          sceneId: scene.id,
+          resourceId: resource.id,
+          filePath: selected.data
+        })
+        if (!imported.success) {
+          throw new Error(imported.error || `导入${resource.name}失败`)
+        }
+        ElMessage.success(`${resource.name}导入成功`)
+      } catch (error) {
+        if (error !== 'cancel' && error !== 'close') {
+          ElMessage.error(error instanceof Error ? error.message : String(error))
+        }
+      }
+      return
+    }
+    if (action === 'export') {
+      const exported = await ipc.invoke<string>(CUSTOM_SCENE_EVENTS.EXPORT_RESOURCE, {
+        sceneId: scene.id,
+        resourceId: resource.id
+      })
+      if (!exported.success) {
+        ElMessage.error(exported.error || `导出${resource.name}失败`)
+      } else if (exported.data) {
+        ElMessage.success(`${resource.name}已导出到 ${exported.data}`)
+      }
+      return
+    }
+  }
   if (command === 'delete') {
     try {
       await ElMessageBox.confirm(
-        `删除场景“${scene.displayName}”会同时删除用户配置，历史日志仍会保留。`,
+        `删除场景“${scene.displayName}”会同时删除用户配置和场景资源，历史日志仍会保留。`,
         '确认删除',
         { type: 'warning' }
       )

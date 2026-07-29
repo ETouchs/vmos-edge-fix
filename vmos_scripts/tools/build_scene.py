@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "dist"
 FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 SCENE_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)+$")
+RESOURCE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
+RESOURCE_EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9]{1,16}$")
+RESOURCE_ACTIONS = {"view", "import", "export"}
 VERSION_PATTERN = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*)"
@@ -158,6 +161,66 @@ def validate_template(path: Path) -> None:
     walk(data, "")
 
 
+def parse_resources(descriptor: dict[str, Any]) -> list[dict[str, Any]]:
+    """校验场景用户资源声明并转换为桌面端清单格式。"""
+    raw_resources = descriptor.get("resources", [])
+    if not isinstance(raw_resources, list):
+        raise SceneBuildError("scene.yaml 字段 resources 必须是列表")
+    resources: list[dict[str, Any]] = []
+    resource_ids: set[str] = set()
+    for index, raw in enumerate(raw_resources):
+        path_prefix = f"resources[{index}]"
+        if not isinstance(raw, dict):
+            raise SceneBuildError(f"{path_prefix} 必须是对象")
+        expected = {"id", "name", "description", "extensions", "actions"}
+        unknown = sorted(set(raw) - expected)
+        if unknown:
+            raise SceneBuildError(f"{path_prefix} 包含未知字段：{unknown}")
+        resource_id = require_string(raw, "id")
+        name = require_string(raw, "name")
+        description = str(raw.get("description") or "").strip()
+        if not RESOURCE_ID_PATTERN.fullmatch(resource_id):
+            raise SceneBuildError(f"{path_prefix}.id 格式无效")
+        if resource_id in resource_ids:
+            raise SceneBuildError(f"资源 ID 重复：{resource_id}")
+        resource_ids.add(resource_id)
+        extensions = raw.get("extensions")
+        if (
+            not isinstance(extensions, list)
+            or not extensions
+            or any(
+                not isinstance(value, str)
+                or not RESOURCE_EXTENSION_PATTERN.fullmatch(value)
+                for value in extensions
+            )
+        ):
+            raise SceneBuildError(f"{path_prefix}.extensions 必须是非空扩展名列表")
+        normalized_extensions = list(dict.fromkeys(value.lower() for value in extensions))
+        actions = raw.get("actions")
+        if (
+            not isinstance(actions, list)
+            or not actions
+            or any(
+                not isinstance(value, str) or value not in RESOURCE_ACTIONS
+                for value in actions
+            )
+        ):
+            raise SceneBuildError(
+                f"{path_prefix}.actions 必须是 view、import、export 的非空子集"
+            )
+        normalized_actions = list(dict.fromkeys(actions))
+        resources.append(
+            {
+                "id": resource_id,
+                "name": name,
+                "description": description,
+                "extensions": normalized_extensions,
+                "actions": normalized_actions,
+            }
+        )
+    return resources
+
+
 def sha256(data: bytes) -> str:
     """返回内容的小写 SHA-256。"""
     return hashlib.sha256(data).hexdigest()
@@ -261,6 +324,16 @@ def build_scene(scene_dir: Path) -> Path:
         relative = path.relative_to(ROOT).as_posix()
         package_files[f"payload/{relative}"] = path.read_bytes()
 
+    resources = parse_resources(descriptor)
+    resource_hook: str | None = None
+    if resources:
+        hook_path = entry_path.with_name("resource_hook.py")
+        if hook_path not in payload_files:
+            raise SceneBuildError(
+                "声明 resources 时，必须在 main.py 同目录提供固定名称 resource_hook.py"
+            )
+        resource_hook = f"payload/{hook_path.relative_to(ROOT).as_posix()}"
+
     manifest = {
         "schemaVersion": schema_version,
         "id": scene_id,
@@ -277,6 +350,8 @@ def build_scene(scene_dir: Path) -> Path:
         "requestTimeoutDefault": require_positive_number(
             descriptor, "request_timeout_default"
         ),
+        "resourceHook": resource_hook,
+        "resources": resources,
     }
     if re.fullmatch(r">=\d+\.\d+", manifest["python"]) is None:
         raise SceneBuildError("scene.yaml 字段 python 必须使用 >=主版本.次版本 格式")

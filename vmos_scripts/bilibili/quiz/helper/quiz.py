@@ -1,19 +1,29 @@
-"""转正答题页面的识别结果解析。"""
+"""转正答题页面的 RapidOCR 结果解析与点击点生成。"""
 
 from __future__ import annotations
 
 import logging
 import random
 import re
+from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
-from common_helper.image_ocr import OcrLine
+from common_helper import OcrLine
 
 
 LOGGER = logging.getLogger(__name__)
 CAPTCHA_TRIGGER_TEXT = "请在下图依次点击"
+CAPTCHA_TRIGGER_RE = re.compile(r"(?:请.*下图.*点击|下图.*点击)")
 EARLY_SUBMIT_RE = re.compile(r"提\s*前\s*交\s*卷")
+PROMOTION_SUCCESS_RE = re.compile(r"晋\s*级\s*大\s*成\s*功")
+OFFICIAL_USER_RE = re.compile(
+    r"恭\s*喜.*成\s*为.*哔\s*哩\s*哔\s*哩.*正\s*式\s*用\s*户"
+)
+EXIT_QUIZ_RE = re.compile(r"退\s*出\s*答\s*题")
+SET_NICKNAME_RE = re.compile(r"设\s*置\s*昵\s*称")
+NICKNAME_INPUT_RE = re.compile(r"[输輸]\s*入\s*昵\s*称")
+CONFIRM_RE = re.compile(r"确\s*定")
 QUESTION_MARK_RE = re.compile(r"[?？]\s*$")
 QUESTION_INDEX_RE = re.compile(r"第\s*\d+\s*/\s*\d+\s*题")
 WRONG_ANSWER_FEEDBACK_RE = re.compile(r"别\s*气\s*馁")
@@ -22,38 +32,102 @@ IGNORED_OPTION_RE = re.compile(
 )
 
 
-def detect_quiz_page(lines: list[OcrLine]) -> str | None:
-    """判断 OCR 结果是否属于正在进行的转正答题流程。
+@dataclass(frozen=True)
+class NicknameDialog:
+    """昵称弹窗中可安全操作的输入框和确定按钮 OCR 锚点。"""
 
-    返回命中的页面特征文字；没有命中时返回 ``None``。正常题目使用稳定的
-    “第 X/Y 题”题号标记判断；验证码和包含“提前交卷”的选区/计分页也属于答题
-    流程，必须避免从这些页面重复执行“我的 -> 挑战转正答题”导航。
-    """
-    for line in lines:
-        if QUESTION_INDEX_RE.search(line.text):
-            LOGGER.debug("答题页面判断命中题号标记：text=%s", line.text)
-            return line.text
-        if CAPTCHA_TRIGGER_TEXT in line.text:
-            LOGGER.debug("答题页面判断命中验证码标记：text=%s", line.text)
-            return line.text
-        if EARLY_SUBMIT_RE.search(line.text):
-            LOGGER.debug("答题页面判断命中提前交卷标记：text=%s", line.text)
-            return line.text
-    LOGGER.debug(
-        "答题页面判断未命中特征：ocr_lines=%d "
-        "expected=题号、验证码或提前交卷标记",
-        len(lines),
+    input_line: OcrLine | None
+    confirm_line: OcrLine
+
+
+def detect_quiz_page(lines: list[OcrLine]) -> str | None:
+    """判断 OCR 结果是否处于答题、结果或昵称设置流程。"""
+    nickname_dialog = detect_nickname_dialog(lines)
+    if nickname_dialog is not None:
+        return nickname_dialog.confirm_line.text
+    if detect_quiz_complete(lines):
+        exit_line = next(
+            line for line in lines if EXIT_QUIZ_RE.search(line.text)
+        )
+        return exit_line.text
+    promotion_line = next(
+        (line for line in lines if PROMOTION_SUCCESS_RE.search(line.text)),
+        None,
     )
+    if promotion_line is not None:
+        return promotion_line.text
+    for detector in (CAPTCHA_TRIGGER_RE, EARLY_SUBMIT_RE, QUESTION_INDEX_RE):
+        for line in lines:
+            if detector.search(line.text):
+                LOGGER.debug(
+                    "答题页面判断命中特征：pattern=%s text=%s",
+                    detector.pattern,
+                    line.text,
+                )
+                return line.text
     return None
 
 
-def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
-    """返回已经显示“别气馁”反馈的选项索引。
+def page_kind(lines: list[OcrLine], screen_height: int) -> str:
+    """按高风险弹窗、结果页、验证码和题目的优先级返回页面类型。"""
+    if detect_nickname_dialog(lines) is not None:
+        return "nickname_dialog"
+    if detect_quiz_complete(lines):
+        return "quiz_complete"
+    if any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
+        return "promotion_success"
+    if any(CAPTCHA_TRIGGER_RE.search(line.text) for line in lines):
+        return "captcha"
+    if detect_early_submit(lines, screen_height) is not None:
+        return "early_submit"
+    if any(QUESTION_INDEX_RE.search(line.text) for line in lines):
+        return "question"
+    return "unknown"
 
-    B 站答错后不会立即翻题，而是把被点击选项的文案替换为“别气馁，……”。
-    该反馈必须和普通的“页面尚未翻题”区分，命中的索引供主流程排除，防止再次
-    选择已经确认错误的选项。
+
+def detect_quiz_complete(lines: list[OcrLine]) -> OcrLine | None:
+    """联合确认昵称提交后的完成页，并返回“退出答题”OCR 锚点。
+
+    晋级页在昵称未设置时也同时含有成功文案和“退出答题”，因此只要仍出现
+    “设置昵称”入口就必须优先完成昵称流程，绝不能执行退出点击。
     """
+    if not any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
+        return None
+    if not any(OFFICIAL_USER_RE.search(line.text) for line in lines):
+        return None
+    if any(SET_NICKNAME_RE.search(line.text) for line in lines):
+        return None
+    exit_lines = [line for line in lines if EXIT_QUIZ_RE.search(line.text)]
+    return max(exit_lines, key=lambda line: line.top) if exit_lines else None
+
+
+def detect_promotion_success(lines: list[OcrLine]) -> OcrLine | None:
+    """晋级成功时返回位置最低的“设置昵称”入口 OCR 行。"""
+    if not any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
+        return None
+    matches = [line for line in lines if SET_NICKNAME_RE.search(line.text)]
+    return max(matches, key=lambda line: line.top) if matches else None
+
+
+def detect_nickname_dialog(lines: list[OcrLine]) -> NicknameDialog | None:
+    """同时识别昵称弹窗标题和确定按钮，并返回可选输入框锚点。
+
+    输入框已有文本时占位语会消失，因此它不能作为弹窗分类的必需条件；确定按钮和
+    “设置昵称”标题同时存在即可判定，输入框锚点仅在首次输入时强制要求。
+    """
+    if not any(SET_NICKNAME_RE.search(line.text) for line in lines):
+        return None
+    confirm_lines = [line for line in lines if CONFIRM_RE.fullmatch(line.text)]
+    if not confirm_lines:
+        return None
+    input_lines = [line for line in lines if NICKNAME_INPUT_RE.search(line.text)]
+    input_line = min(input_lines, key=lambda line: line.top) if input_lines else None
+    confirm_line = max(confirm_lines, key=lambda line: line.top)
+    return NicknameDialog(input_line, confirm_line)
+
+
+def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
+    """返回已经显示“别气馁”反馈的选项索引。"""
     indices = {
         index
         for index, option in enumerate(options)
@@ -72,29 +146,14 @@ def detect_early_submit(
     lines: list[OcrLine],
     screen_height: int,
 ) -> OcrLine | None:
-    """返回屏幕底部的“提前交卷”OCR 行，没有命中时返回 ``None``。
-
-    只接受顶部坐标位于屏幕高度 55% 以下的匹配项，避免把题目或说明文字中偶然出现
-    的“提前交卷”误当成按钮。多个匹配项取位置最低的一项，对应用户可见的底部操作。
-    """
-    minimum_top = screen_height * 0.55
+    """返回屏幕下半部分位置最低的“提前交卷”OCR 行。"""
     matches = [
         line
         for line in lines
-        if line.top >= minimum_top and EARLY_SUBMIT_RE.search(line.text)
+        if line.top >= screen_height * 0.55
+        and EARLY_SUBMIT_RE.search(line.text)
     ]
-    if not matches:
-        return None
-    target = max(matches, key=lambda line: line.top)
-    LOGGER.debug(
-        "识别到页面底部提前交卷入口：text=%s top=%d bottom=%d "
-        "minimum_top=%.1f",
-        target.text,
-        target.top,
-        target.bottom,
-        minimum_top,
-    )
-    return target
+    return max(matches, key=lambda line: line.top) if matches else None
 
 
 def next_retry_option_index(
@@ -102,12 +161,7 @@ def next_retry_option_index(
     excluded_indices: set[int],
     last_clicked_index: int | None,
 ) -> int | None:
-    """选择答错后的下一个未尝试选项索引。
-
-    从上次点击位置的下一项开始循环查找，跳过所有已确认错误的索引；进程刚启动、
-    不知道上次点击位置时从第一项开始。没有剩余选项时返回 ``None``。这里采用
-    固定顺序而非再次请求模型或随机选择，便于从日志复核每次重试。
-    """
+    """从上次点击位置后开始寻找下一未尝试选项。"""
     if option_count <= 0:
         return None
     start = 0 if last_clicked_index is None else last_clicked_index + 1
@@ -138,20 +192,15 @@ def extract_quiz(
         -1,
     )
     if question_end < 0:
-        # 部分页面的题目本身不带问号，此时以“第 X/Y 题”后的首行为题目。
         if marker_index >= 0 and search_start < len(lines):
             question_end = search_start
         else:
-            raise RuntimeError(
-                "OCR 已完成，但没有识别到题号标记或以“？”结尾的题目"
-            )
-
+            raise RuntimeError("OCR 没有识别到题号标记或题目")
     question_start = search_start if marker_index >= 0 else question_end
     question_lines = lines[question_start : question_end + 1]
     if not question_lines:
-        question_lines = [lines[question_end]]
+        raise RuntimeError("OCR 题目内容为空")
 
-    # 只接受题目下方的文字，并过滤页面中固定存在的说明和得分文案。
     candidates = [
         line
         for line in lines[question_end + 1 :]
@@ -159,32 +208,21 @@ def extract_quiz(
         and not IGNORED_OPTION_RE.search(line.text)
     ]
     if not candidates:
-        raise RuntimeError("识别到了题目，但没有识别到题目下方的答案选项")
-
+        raise RuntimeError("识别到题目，但没有识别到答案选项")
     if option_count is not None:
-        if option_count <= 0:
-            raise RuntimeError("配置项 ocr.option_count 必须大于 0")
         options = candidates[:option_count]
-        LOGGER.debug(
-            "按固定数量提取答题内容：question_lines=%d candidates=%d options=%d",
-            len(question_lines),
-            len(candidates),
-            len(options),
-        )
-        return question_lines, options
-
-    # 未指定选项数时，以相邻行间距突增作为选项区域结束标记。
-    options = [candidates[0]]
-    typical_height = median(line.height for line in candidates)
-    max_gap = max(screen_height * 0.12, typical_height * 5)
-    for candidate in candidates[1:]:
-        if candidate.top - options[-1].top > max_gap:
-            break
-        options.append(candidate)
-        if len(options) >= 6:
-            break
+    else:
+        options = [candidates[0]]
+        typical_height = median(line.height for line in candidates)
+        max_gap = max(screen_height * 0.12, typical_height * 5)
+        for candidate in candidates[1:]:
+            if candidate.top - options[-1].top > max_gap:
+                break
+            options.append(candidate)
+            if len(options) >= 6:
+                break
     LOGGER.debug(
-        "按行间距提取答题内容：question_lines=%d candidates=%d options=%d",
+        "题目解析完成：question_lines=%d candidates=%d options=%d",
         len(question_lines),
         len(candidates),
         len(options),
@@ -197,12 +235,7 @@ def quiz_payload(
     options: list[OcrLine],
     excluded_option_indices: set[int] | None = None,
 ) -> dict[str, Any]:
-    """构造传给答题模型的最小题目数据。
-
-    ``excluded_option_indices`` 中的原始选项索引不会发送给模型，其他选项仍保留
-    屏幕中的原始索引，确保模型返回值可直接映射回 OCR 坐标。该机制用于排除已经
-    收到“别气馁”反馈的错误选项。
-    """
+    """构造文本答题模型使用的最小题目数据。"""
     excluded = excluded_option_indices or set()
     return {
         "question": "".join(line.text for line in question_lines),
@@ -214,19 +247,19 @@ def quiz_payload(
     }
 
 
-def random_click_point(
-    option: OcrLine,
+def random_ocr_click_point(
+    line: OcrLine,
     jitter: int,
     screen_width: int,
     screen_height: int,
 ) -> tuple[int, int]:
-    """在选项文字框内生成轻微随机、且不越过屏幕边界的点击坐标。"""
-    center_x = round((option.left + option.right) / 2)
-    center_y = round((option.top + option.bottom) / 2)
+    """在 OCR 文字框内生成轻微随机且不越界的点击坐标。"""
+    center_x = round((line.left + line.right) / 2)
+    center_y = round((line.top + line.bottom) / 2)
     offset_x = random.randint(-jitter, jitter) if jitter > 0 else 0
     offset_y = random.randint(-jitter, jitter) if jitter > 0 else 0
-    x = max(option.left + 1, min(option.right - 1, center_x + offset_x))
-    y = max(option.top + 1, min(option.bottom - 1, center_y + offset_y))
+    x = max(line.left + 1, min(line.right - 1, center_x + offset_x))
+    y = max(line.top + 1, min(line.bottom - 1, center_y + offset_y))
     return (
         max(0, min(screen_width - 1, x)),
         max(0, min(screen_height - 1, y)),

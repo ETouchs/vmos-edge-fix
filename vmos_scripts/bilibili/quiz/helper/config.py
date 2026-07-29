@@ -21,16 +21,15 @@ class NavigationConfig:
 
 @dataclass(frozen=True)
 class OcrConfig:
-    """OCR 识别及答题成功后的下一题等待配置。"""
+    """RapidOCR 与题目选项提取配置。"""
 
-    interval_range: tuple[float, float]
     min_score: float
     option_count: int | None
 
 
 @dataclass(frozen=True)
-class ModelConfig:
-    """OpenAI 兼容答题模型配置。"""
+class AnswerModelConfig:
+    """OpenAI 兼容文本答题模型配置。"""
 
     api_key: str
     base_url: str
@@ -40,10 +39,30 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class CaptchaModelConfig:
+    """DashScope 验证码字形匹配模型配置。"""
+
+    api_key: str
+    base_url: str
+    name: str
+    timeout: float
+    min_confidence: float
+    min_match_confidence: float
+
+
+@dataclass(frozen=True)
+class QuestionBankConfig:
+    """共享 SQLite 题库文件配置。"""
+
+    path: Path
+
+
+@dataclass(frozen=True)
 class ClickConfig:
-    """答案点击坐标配置。"""
+    """点击坐标随机偏移和页面跳转缓冲配置。"""
 
     jitter: int
+    page_transition_delay_ms: int
 
 
 @dataclass(frozen=True)
@@ -59,187 +78,220 @@ class ExecutionConfig:
 
 @dataclass(frozen=True)
 class LoggingConfig:
-    """任务日志配置。"""
+    """日志级别配置。"""
 
     level: str
 
 
 @dataclass(frozen=True)
 class QuizConfig:
-    """转正答题任务的完整配置。"""
+    """转正答题任务完整配置。"""
 
     navigation: NavigationConfig
     ocr: OcrConfig
-    model: ModelConfig
+    answer_model: AnswerModelConfig
+    captcha_model: CaptchaModelConfig
+    question_bank: QuestionBankConfig
     click: ClickConfig
     execution: ExecutionConfig
     logging: LoggingConfig
 
 
 def _mapping(value: Any, path: str) -> dict[str, Any]:
-    """校验配置节点为映射并返回它。"""
     if not isinstance(value, dict):
         raise RuntimeError(f"配置项 {path} 必须是 YAML 对象")
     return value
 
 
-def _check_keys(
-    mapping: dict[str, Any],
-    path: str,
-    expected: set[str],
-) -> None:
-    """拒绝缺失或多余字段，避免配置拼写错误被静默忽略。"""
-    actual = set(mapping)
-    missing = sorted(expected - actual)
-    unknown = sorted(actual - expected)
+def _keys(value: dict[str, Any], path: str, expected: set[str]) -> None:
+    missing = sorted(expected - set(value))
+    unknown = sorted(set(value) - expected)
     if missing:
         raise RuntimeError(f"配置项 {path} 缺少字段：{missing}")
     if unknown:
         raise RuntimeError(f"配置项 {path} 存在未知字段：{unknown}")
 
 
-def _string(mapping: dict[str, Any], key: str, path: str) -> str:
-    """读取字符串配置；空字符串是否允许由调用方按业务语义判断。"""
-    value = mapping[key]
-    if not isinstance(value, str):
+def _string(value: dict[str, Any], key: str, path: str) -> str:
+    item = value[key]
+    if not isinstance(item, str):
         raise RuntimeError(f"配置项 {path}.{key} 必须是字符串")
-    return value.strip()
+    return item.strip()
 
 
-def _bool(mapping: dict[str, Any], key: str, path: str) -> bool:
-    """读取严格布尔值，拒绝 YAML 中容易混淆的字符串形式。"""
-    value = mapping[key]
-    if type(value) is not bool:
+def _bool(value: dict[str, Any], key: str, path: str) -> bool:
+    item = value[key]
+    if type(item) is not bool:
         raise RuntimeError(f"配置项 {path}.{key} 必须是 true 或 false")
-    return value
+    return item
 
 
-def _int(mapping: dict[str, Any], key: str, path: str) -> int:
-    """读取严格整数，避免将布尔值误当成整数。"""
-    value = mapping[key]
-    if type(value) is not int:
+def _int(value: dict[str, Any], key: str, path: str) -> int:
+    item = value[key]
+    if type(item) is not int:
         raise RuntimeError(f"配置项 {path}.{key} 必须是整数")
-    return value
+    return item
 
 
-def _optional_int(mapping: dict[str, Any], key: str, path: str) -> int | None:
-    """读取可为 null 的严格整数。"""
-    value = mapping[key]
-    if value is None:
+def _optional_int(value: dict[str, Any], key: str, path: str) -> int | None:
+    item = value[key]
+    if item is None:
         return None
-    if type(value) is not int:
+    if type(item) is not int:
         raise RuntimeError(f"配置项 {path}.{key} 必须是整数或 null")
-    return value
+    return item
 
 
-def _number(mapping: dict[str, Any], key: str, path: str) -> float:
-    """读取整数或浮点数，并统一转换为浮点数。"""
-    value = mapping[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _number(value: dict[str, Any], key: str, path: str) -> float:
+    item = value[key]
+    if isinstance(item, bool) or not isinstance(item, (int, float)):
         raise RuntimeError(f"配置项 {path}.{key} 必须是数字")
-    return float(value)
+    return float(item)
 
 
-def _number_pair(
-    mapping: dict[str, Any],
-    key: str,
-    path: str,
-) -> tuple[float, float]:
-    """读取由英文逗号分隔的两个数字，并返回最小值、最大值。"""
-    value = mapping[key]
-    if not isinstance(value, str):
-        raise RuntimeError(
-            f"配置项 {path}.{key} 必须是英文逗号分隔的字符串，例如 \"5,8\""
-        )
-    parts = [part.strip() for part in value.split(",")]
+def _range(value: dict[str, Any], key: str, path: str) -> tuple[float, float]:
+    item = value[key]
+    if not isinstance(item, str):
+        raise RuntimeError(f"配置项 {path}.{key} 必须是“最小值,最大值”字符串")
+    parts = [part.strip() for part in item.split(",")]
     if len(parts) != 2 or not all(parts):
-        raise RuntimeError(
-            f"配置项 {path}.{key} 必须包含两个数字，例如 \"5,8\""
-        )
+        raise RuntimeError(f"配置项 {path}.{key} 必须包含两个数字")
     try:
         minimum, maximum = (float(part) for part in parts)
     except ValueError as exc:
+        raise RuntimeError(f"配置项 {path}.{key} 包含非法数字") from exc
+    if minimum <= 0 or maximum < minimum:
         raise RuntimeError(
-            f"配置项 {path}.{key} 必须包含两个合法数字，例如 \"5,8\""
-        ) from exc
+            f"配置项 {path}.{key} 必须满足 0 < 最小值 <= 最大值"
+        )
     return minimum, maximum
 
 
+def _model_common(
+    data: dict[str, Any],
+    path: str,
+) -> tuple[str, str, str, float, float]:
+    api_key = _string(data, "api_key", path)
+    base_url = _string(data, "base_url", path)
+    name = _string(data, "name", path)
+    timeout = _number(data, "timeout", path)
+    confidence = _number(data, "min_confidence", path)
+    if not base_url.startswith(("http://", "https://")):
+        raise RuntimeError(f"配置项 {path}.base_url 必须是 HTTP 或 HTTPS 地址")
+    if not name:
+        raise RuntimeError(f"配置项 {path}.name 不能为空")
+    if timeout <= 0:
+        raise RuntimeError(f"配置项 {path}.timeout 必须大于 0")
+    if not 0 <= confidence <= 1:
+        raise RuntimeError(f"配置项 {path}.min_confidence 必须在 0 到 1 之间")
+    return api_key, base_url, name, timeout, confidence
+
+
 def load_config(path: Path) -> QuizConfig:
-    """读取固定 YAML 文件，返回经过字段、类型和取值范围校验的配置。"""
+    """读取 YAML 并返回经过字段、类型和范围校验的配置。"""
     try:
         import yaml
     except ImportError as exc:
-        raise RuntimeError(
-            "未安装 PyYAML，请先执行：python3 -m pip install PyYAML"
-        ) from exc
-
+        raise RuntimeError("未安装 PyYAML，请先安装 requirements.txt") from exc
+    config_path = path.expanduser().resolve()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        root = _mapping(
+            yaml.safe_load(config_path.read_text(encoding="utf-8")),
+            "root",
+        )
     except OSError as exc:
-        raise RuntimeError(f"无法读取配置文件 {path}：{exc}") from exc
+        raise RuntimeError(f"无法读取配置文件 {config_path}：{exc}") from exc
     except yaml.YAMLError as exc:
-        raise RuntimeError(f"配置文件不是合法 YAML：{path}；{exc}") from exc
+        raise RuntimeError(f"配置文件不是合法 YAML：{config_path}；{exc}") from exc
 
-    root = _mapping(raw, "root")
-    root_keys = {
-        "navigation",
-        "ocr",
-        "model",
-        "click",
-        "execution",
-        "logging",
-    }
-    _check_keys(root, "root", root_keys)
+    _keys(
+        root,
+        "root",
+        {
+            "navigation",
+            "ocr",
+            "answer_model",
+            "captcha_model",
+            "question_bank",
+            "click",
+            "execution",
+            "logging",
+        },
+    )
 
     navigation_data = _mapping(root["navigation"], "navigation")
-    _check_keys(
-        navigation_data,
-        "navigation",
-        {"skip", "delay", "node_wait_timeout"},
-    )
+    _keys(navigation_data, "navigation", {"skip", "delay", "node_wait_timeout"})
     navigation = NavigationConfig(
-        skip=_bool(navigation_data, "skip", "navigation"),
-        delay=_number(navigation_data, "delay", "navigation"),
-        node_wait_timeout=_int(
-            navigation_data,
-            "node_wait_timeout",
-            "navigation",
-        ),
+        _bool(navigation_data, "skip", "navigation"),
+        _number(navigation_data, "delay", "navigation"),
+        _int(navigation_data, "node_wait_timeout", "navigation"),
     )
 
     ocr_data = _mapping(root["ocr"], "ocr")
-    _check_keys(
-        ocr_data,
-        "ocr",
-        {"interval_range", "min_score", "option_count"},
-    )
+    _keys(ocr_data, "ocr", {"min_score", "option_count"})
     ocr = OcrConfig(
-        interval_range=_number_pair(ocr_data, "interval_range", "ocr"),
-        min_score=_number(ocr_data, "min_score", "ocr"),
-        option_count=_optional_int(ocr_data, "option_count", "ocr"),
+        _number(ocr_data, "min_score", "ocr"),
+        _optional_int(ocr_data, "option_count", "ocr"),
     )
 
-    model_data = _mapping(root["model"], "model")
-    _check_keys(
-        model_data,
-        "model",
+    answer_data = _mapping(root["answer_model"], "answer_model")
+    _keys(
+        answer_data,
+        "answer_model",
         {"api_key", "base_url", "name", "timeout", "min_confidence"},
     )
-    model = ModelConfig(
-        api_key=_string(model_data, "api_key", "model"),
-        base_url=_string(model_data, "base_url", "model"),
-        name=_string(model_data, "name", "model"),
-        timeout=_number(model_data, "timeout", "model"),
-        min_confidence=_number(model_data, "min_confidence", "model"),
+    answer_model = AnswerModelConfig(
+        *_model_common(answer_data, "answer_model")
     )
 
+    captcha_data = _mapping(root["captcha_model"], "captcha_model")
+    _keys(
+        captcha_data,
+        "captcha_model",
+        {
+            "api_key",
+            "base_url",
+            "name",
+            "timeout",
+            "min_confidence",
+            "min_match_confidence",
+        },
+    )
+    common = _model_common(captcha_data, "captcha_model")
+    min_match_confidence = _number(
+        captcha_data,
+        "min_match_confidence",
+        "captcha_model",
+    )
+    if not 0 <= min_match_confidence <= 1:
+        raise RuntimeError(
+            "配置项 captcha_model.min_match_confidence 必须在 0 到 1 之间"
+        )
+    captcha_model = CaptchaModelConfig(*common, min_match_confidence)
+
+    bank_data = _mapping(root["question_bank"], "question_bank")
+    _keys(bank_data, "question_bank", {"path"})
+    bank_value = _string(bank_data, "path", "question_bank")
+    if not bank_value:
+        raise RuntimeError("配置项 question_bank.path 不能为空")
+    bank_path = Path(bank_value).expanduser()
+    if not bank_path.is_absolute():
+        bank_path = config_path.parent / bank_path
+    question_bank = QuestionBankConfig(bank_path.resolve())
+
     click_data = _mapping(root["click"], "click")
-    _check_keys(click_data, "click", {"jitter"})
-    click = ClickConfig(jitter=_int(click_data, "jitter", "click"))
+    _keys(
+        click_data,
+        "click",
+        {"jitter", "page_transition_delay_ms"},
+    )
+    click = ClickConfig(
+        _int(click_data, "jitter", "click"),
+        _int(click_data, "page_transition_delay_ms", "click"),
+    )
 
     execution_data = _mapping(root["execution"], "execution")
-    _check_keys(
+    _keys(
         execution_data,
         "execution",
         {
@@ -251,72 +303,45 @@ def load_config(path: Path) -> QuizConfig:
         },
     )
     execution = ExecutionConfig(
-        dry_run=_bool(execution_data, "dry_run", "execution"),
-        once=_bool(execution_data, "once", "execution"),
-        max_questions=_int(execution_data, "max_questions", "execution"),
-        random_seed=_optional_int(execution_data, "random_seed", "execution"),
-        retry_interval_range=_number_pair(
-            execution_data,
-            "retry_interval_range",
-            "execution",
-        ),
+        _bool(execution_data, "dry_run", "execution"),
+        _bool(execution_data, "once", "execution"),
+        _int(execution_data, "max_questions", "execution"),
+        _optional_int(execution_data, "random_seed", "execution"),
+        _range(execution_data, "retry_interval_range", "execution"),
     )
 
     logging_data = _mapping(root["logging"], "logging")
-    _check_keys(logging_data, "logging", {"level"})
+    _keys(logging_data, "logging", {"level"})
     logging_config = LoggingConfig(
-        level=_string(logging_data, "level", "logging").upper()
+        _string(logging_data, "level", "logging").upper()
     )
 
-    # 集中校验取值范围，错误信息使用 YAML 路径方便直接定位配置项。
-    if navigation.delay < 0:
-        raise RuntimeError("配置项 navigation.delay 不能小于 0")
-    if navigation.node_wait_timeout < 0:
-        raise RuntimeError("配置项 navigation.node_wait_timeout 不能小于 0")
-    interval_min, interval_max = ocr.interval_range
-    if interval_min <= 0:
-        raise RuntimeError("配置项 ocr.interval_range 的最小值必须大于 0")
-    if interval_max < interval_min:
-        raise RuntimeError(
-            "配置项 ocr.interval_range 的最大值不能小于最小值"
-        )
+    if navigation.delay < 0 or navigation.node_wait_timeout < 0:
+        raise RuntimeError("navigation.delay 和 node_wait_timeout 不能小于 0")
     if not 0 <= ocr.min_score <= 1:
         raise RuntimeError("配置项 ocr.min_score 必须在 0 到 1 之间")
-    if ocr.option_count is not None and ocr.option_count <= 0:
-        raise RuntimeError("配置项 ocr.option_count 必须大于 0 或为 null")
-    if not model.base_url:
-        raise RuntimeError("配置项 model.base_url 不能为空")
-    if not model.name:
-        raise RuntimeError("配置项 model.name 不能为空")
-    if model.timeout <= 0:
-        raise RuntimeError("配置项 model.timeout 必须大于 0")
-    if not 0 <= model.min_confidence <= 1:
-        raise RuntimeError("配置项 model.min_confidence 必须在 0 到 1 之间")
-    if not execution.dry_run and not model.api_key:
-        raise RuntimeError("非 dry_run 模式下配置项 model.api_key 不能为空")
-    if click.jitter < 0:
-        raise RuntimeError("配置项 click.jitter 不能小于 0")
+    if ocr.option_count is not None and ocr.option_count < 2:
+        raise RuntimeError("配置项 ocr.option_count 必须至少为 2 或 null")
+    if click.jitter <= 0:
+        raise RuntimeError("配置项 click.jitter 必须大于 0")
+    if click.page_transition_delay_ms < 0:
+        raise RuntimeError(
+            "配置项 click.page_transition_delay_ms 不能小于 0"
+        )
     if execution.max_questions < 0:
         raise RuntimeError("配置项 execution.max_questions 不能小于 0")
-    retry_min, retry_max = execution.retry_interval_range
-    if retry_min <= 0:
-        raise RuntimeError(
-            "配置项 execution.retry_interval_range 的最小值必须大于 0"
-        )
-    if retry_max < retry_min:
-        raise RuntimeError(
-            "配置项 execution.retry_interval_range 的最大值不能小于最小值"
-        )
     if logging_config.level not in LOG_LEVELS:
         raise RuntimeError(
             f"配置项 logging.level 必须是 {sorted(LOG_LEVELS)} 之一"
         )
 
     return QuizConfig(
-        navigation=navigation,
-        ocr=ocr,
-        model=model,
-        click=click,
-        execution=execution,
-        logging=logging_config,
+        navigation,
+        ocr,
+        answer_model,
+        captcha_model,
+        question_bank,
+        click,
+        execution,
+        logging_config,
     )

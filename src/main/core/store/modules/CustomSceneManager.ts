@@ -1,9 +1,9 @@
-import { app } from 'electron'
+import { app, dialog } from 'electron'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import yaml from 'js-yaml'
 import yauzl from 'yauzl'
 import { BaseManager } from './BaseManager'
@@ -13,9 +13,14 @@ import { CONFIG_KEYS } from '@shared/constant'
 import type {
   CustomSceneRecord,
   ImportScenePayload,
+  ImportSceneResourcePayload,
   PythonEnvironmentStatus,
+  SceneResourceManifest,
+  SceneResourcePayload,
+  SceneResourceView,
   SceneEnvironmentStatus,
-  SceneManifest
+  SceneManifest,
+  ViewSceneResourcePayload
 } from '@shared/ipc/customScene.types'
 import { logger } from '../../logger'
 import { compareSceneSemver, safeSceneJoin } from './ScenePackageUtils'
@@ -24,6 +29,9 @@ const MAX_ARCHIVE_SIZE = 500 * 1024 * 1024
 const MAX_UNCOMPRESSED_SIZE = 1024 * 1024 * 1024
 const MAX_ENTRY_COUNT = 10_000
 const MAX_ICON_SIZE = 5 * 1024 * 1024
+const MAX_RESOURCE_IMPORT_SIZE = 500 * 1024 * 1024
+const MAX_RESOURCE_HOOK_OUTPUT_SIZE = 5 * 1024 * 1024
+const RESOURCE_HOOK_TIMEOUT_MS = 120_000
 const SUPPORTED_SCENE_SDK_MAJOR = 1
 const SCENE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)+$/
 const VERSION_PATTERN =
@@ -233,6 +241,110 @@ export class CustomSceneManager extends BaseManager {
             : ''
     if (!mimeType) return ''
     return `data:${mimeType};base64,${fs.readFileSync(iconPath).toString('base64')}`
+  }
+
+  public listResources(sceneId: string): SceneResourceManifest[] {
+    return this.getManifest(this.getScene(sceneId)).resources
+  }
+
+  public async importResource(payload: ImportSceneResourcePayload): Promise<void> {
+    const { scene, manifest, resource } = this.getResourceContext(payload)
+    if (!resource.actions.includes('import')) {
+      throw new Error(`场景资源“${resource.name}”不支持导入`)
+    }
+    if (this.activeSceneChecker(scene.id)) {
+      throw new Error(`场景仍有执行任务，停止后才能导入${resource.name}`)
+    }
+    const filePath = path.resolve(String(payload.filePath || ''))
+    const stat = fs.statSync(filePath)
+    if (!stat.isFile()) throw new Error(`导入${resource.name}的文件不存在`)
+    if (stat.size > MAX_RESOURCE_IMPORT_SIZE) {
+      throw new Error(`导入${resource.name}的文件不能超过 500 MB`)
+    }
+    const extension = path.extname(filePath).slice(1).toLowerCase()
+    if (!resource.extensions.includes(extension)) {
+      throw new Error(
+        `导入${resource.name}只支持：${resource.extensions.map((item) => `.${item}`).join('、')}`
+      )
+    }
+    await this.runResourceHook(scene, manifest, [
+      '--action',
+      'import',
+      '--resource-id',
+      resource.id,
+      '--input',
+      filePath
+    ])
+    logger.info('[CustomSceneManager] 场景资源导入成功', {
+      sceneId: scene.id,
+      resourceId: resource.id
+    })
+  }
+
+  public async exportResource(payload: SceneResourcePayload): Promise<string> {
+    const { scene, manifest, resource } = this.getResourceContext(payload)
+    if (!resource.actions.includes('export')) {
+      throw new Error(`场景资源“${resource.name}”不支持导出`)
+    }
+    const extension = resource.extensions[0]
+    const defaultName = safeExportName(`${scene.displayName}-${resource.name}.${extension}`)
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      defaultPath: defaultName,
+      filters: [{ name: resource.name, extensions: resource.extensions }]
+    })
+    if (canceled || !filePath) return ''
+    await this.runResourceHook(scene, manifest, [
+      '--action',
+      'export',
+      '--resource-id',
+      resource.id,
+      '--output',
+      filePath
+    ])
+    logger.info('[CustomSceneManager] 场景资源导出成功', {
+      sceneId: scene.id,
+      resourceId: resource.id,
+      filePath
+    })
+    return filePath
+  }
+
+  public async viewResource(payload: ViewSceneResourcePayload): Promise<SceneResourceView> {
+    const { scene, manifest, resource } = this.getResourceContext(payload)
+    if (!resource.actions.includes('view')) {
+      throw new Error(`场景资源“${resource.name}”不支持查看`)
+    }
+    const page = Math.max(1, Math.trunc(Number(payload.page) || 1))
+    const pageSize = Math.min(200, Math.max(1, Math.trunc(Number(payload.pageSize) || 50)))
+    const data = await this.runResourceHook(scene, manifest, [
+      '--action',
+      'view',
+      '--resource-id',
+      resource.id,
+      '--page',
+      String(page),
+      '--page-size',
+      String(pageSize)
+    ])
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`查看${resource.name}的 Hook 返回格式无效`)
+    }
+    const result = data as Record<string, unknown>
+    if (
+      !Array.isArray(result.columns) ||
+      !Array.isArray(result.rows) ||
+      typeof result.total !== 'number'
+    ) {
+      throw new Error(`查看${resource.name}的 Hook 缺少 columns、rows 或 total`)
+    }
+    return {
+      resource,
+      columns: result.columns as SceneResourceView['columns'],
+      rows: result.rows as SceneResourceView['rows'],
+      total: Math.max(0, Math.trunc(result.total)),
+      page,
+      pageSize
+    }
   }
 
   public saveConfig(sceneId: string, content: string): void {
@@ -482,6 +594,20 @@ export class CustomSceneManager extends BaseManager {
     if (manifest.icon !== null && typeof manifest.icon !== 'string') {
       throw new Error('manifest.json 字段 icon 无效')
     }
+    const resources = this.validateResources(manifest.resources)
+    const resourceHook =
+      manifest.resourceHook === null || manifest.resourceHook === undefined
+        ? null
+        : String(manifest.resourceHook)
+    if (
+      (resources.length > 0 &&
+        (!resourceHook ||
+          !resourceHook.startsWith('payload/') ||
+          !resourceHook.endsWith('/resource_hook.py'))) ||
+      (resources.length === 0 && resourceHook !== null)
+    ) {
+      throw new Error('场景资源声明与固定 resource_hook.py 不匹配')
+    }
     if (
       !String(manifest.entry).startsWith('payload/') ||
       !String(manifest.entry).endsWith('.py') ||
@@ -505,8 +631,55 @@ export class CustomSceneManager extends BaseManager {
       configTemplate: String(manifest.configTemplate),
       requirements: String(manifest.requirements),
       icon: manifest.icon === null ? null : String(manifest.icon),
-      requestTimeoutDefault: Number(manifest.requestTimeoutDefault)
+      requestTimeoutDefault: Number(manifest.requestTimeoutDefault),
+      resourceHook,
+      resources
     }
+  }
+
+  private validateResources(value: unknown): SceneResourceManifest[] {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) throw new Error('manifest.json 字段 resources 必须是列表')
+    const ids = new Set<string>()
+    return value.map((item, index) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`manifest.json resources[${index}] 必须是对象`)
+      }
+      const resource = item as Record<string, unknown>
+      const id = String(resource.id || '')
+      const name = String(resource.name || '').trim()
+      const description =
+        typeof resource.description === 'string' ? resource.description.trim() : ''
+      const extensions = resource.extensions
+      const actions = resource.actions
+      if (!/^[a-z][a-z0-9_-]*$/.test(id) || ids.has(id) || !name) {
+        throw new Error(`manifest.json resources[${index}] 的 ID 或名称无效`)
+      }
+      ids.add(id)
+      if (
+        !Array.isArray(extensions) ||
+        extensions.length === 0 ||
+        extensions.some(
+          (extension) => typeof extension !== 'string' || !/^[A-Za-z0-9]{1,16}$/.test(extension)
+        )
+      ) {
+        throw new Error(`manifest.json resources[${index}] 的扩展名无效`)
+      }
+      if (
+        !Array.isArray(actions) ||
+        actions.length === 0 ||
+        actions.some((action) => !['view', 'import', 'export'].includes(String(action)))
+      ) {
+        throw new Error(`manifest.json resources[${index}] 的 actions 无效`)
+      }
+      return {
+        id,
+        name,
+        description,
+        extensions: [...new Set(extensions.map((extension) => String(extension).toLowerCase()))],
+        actions: [...new Set(actions)] as SceneResourceManifest['actions']
+      }
+    })
   }
 
   private readAndValidatePackage(root: string): SceneManifest {
@@ -549,7 +722,8 @@ export class CustomSceneManager extends BaseManager {
       manifest.entry,
       manifest.configTemplate,
       manifest.requirements,
-      ...(manifest.icon ? [manifest.icon] : [])
+      ...(manifest.icon ? [manifest.icon] : []),
+      ...(manifest.resourceHook ? [manifest.resourceHook] : [])
     ]) {
       const target = safeSceneJoin(root, relativePath)
       if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
@@ -557,6 +731,96 @@ export class CustomSceneManager extends BaseManager {
       }
     }
     return manifest
+  }
+
+  private getResourceContext(payload: SceneResourcePayload): {
+    scene: CustomSceneRecord
+    manifest: SceneManifest
+    resource: SceneResourceManifest
+  } {
+    const scene = this.getScene(String(payload.sceneId || ''))
+    const manifest = this.getManifest(scene)
+    const resource = manifest.resources.find((item) => item.id === String(payload.resourceId || ''))
+    if (!resource) throw new Error(`场景资源不存在：${payload.resourceId}`)
+    return { scene, manifest, resource }
+  }
+
+  private async runResourceHook(
+    scene: CustomSceneRecord,
+    manifest: SceneManifest,
+    actionArgs: string[]
+  ): Promise<unknown> {
+    if (!manifest.resourceHook) throw new Error('场景没有声明 resource_hook.py')
+    const python = this.resolvePython()
+    if (!python) throw new Error('未检测到可用的 Python 3 解释器')
+    const hookPath = safeSceneJoin(scene.installPath, manifest.resourceHook)
+    if (!fs.existsSync(hookPath) || !fs.statSync(hookPath).isFile()) {
+      throw new Error('场景资源 Hook 文件不存在')
+    }
+    const args = [...python.prefixArgs, hookPath, '--config', scene.configPath, ...actionArgs]
+    return new Promise((resolve, reject) => {
+      const child = spawn(python.command, args, {
+        cwd: scene.installPath,
+        windowsHide: true,
+        shell: false,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUTF8: '1'
+        }
+      })
+      let stdout = ''
+      let stderr = ''
+      let outputExceeded = false
+      let timedOut = false
+      const timeout = setTimeout(() => {
+        timedOut = true
+        child.kill()
+      }, RESOURCE_HOOK_TIMEOUT_MS)
+      const append = (current: string, chunk: Buffer): string => {
+        const next = current + chunk.toString('utf-8')
+        if (Buffer.byteLength(next, 'utf-8') > MAX_RESOURCE_HOOK_OUTPUT_SIZE) {
+          outputExceeded = true
+          child.kill()
+        }
+        return next
+      }
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout = append(stdout, chunk)
+      })
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr = append(stderr, chunk)
+      })
+      child.on('error', (error) => {
+        clearTimeout(timeout)
+        reject(error)
+      })
+      child.on('close', (code) => {
+        clearTimeout(timeout)
+        if (timedOut) {
+          reject(new Error('场景资源 Hook 执行超时'))
+          return
+        }
+        if (outputExceeded) {
+          reject(new Error('场景资源 Hook 输出超过 5 MB'))
+          return
+        }
+        let response: { success?: boolean; data?: unknown; error?: string }
+        try {
+          response = JSON.parse(stdout.trim())
+        } catch {
+          reject(
+            new Error(`场景资源 Hook 未返回合法 JSON${stderr.trim() ? `：${stderr.trim()}` : ''}`)
+          )
+          return
+        }
+        if (code !== 0 || response.success !== true) {
+          reject(new Error(response.error || stderr.trim() || `场景资源 Hook 退出码 ${code}`))
+          return
+        }
+        resolve(response.data)
+      })
+    })
   }
 
   private extractArchive(zipPath: string, destination: string): Promise<void> {
@@ -650,4 +914,12 @@ function satisfiesPython(version: string, requirement: string): boolean {
 
 function quoteCommand(value: string): string {
   return `"${value.replaceAll('"', '\\"')}"`
+}
+
+function safeExportName(value: string): string {
+  return [...value]
+    .map((character) =>
+      character.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(character) ? '_' : character
+    )
+    .join('')
 }

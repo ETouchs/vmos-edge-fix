@@ -1,29 +1,30 @@
 # VMOS Scripts
 
-用于通过 VMOS Edge Control API 辅助操作 Android 应用的 Python 脚本集合。
+用于通过 VMOS Edge Control API 辅助操作 Android 应用的 Python 场景集合。
 
 ## 目录
 
 ```text
 .
-├── docs/api/                 # VMOS 接口文档
+├── docs/                     # API 参考与业务逻辑文档
 ├── vmos_helper/              # VMOS 接口调用封装
-├── common_helper/            # 跨应用公共能力
-├── tools/build_scene.py       # 场景资源包构建工具
-└── bilibili/
-    ├── helper/               # 多个 B 站任务共用的基础封装
-    └── quiz/
-        ├── helper/           # 仅供转正答题任务使用
-        ├── scene.yaml        # 场景资源包描述
-        ├── config.template.yaml # 不含设备和密钥的受控模板
-        └── main.py           # 转正答题唯一入口
+├── common_helper/            # RapidOCR、Base64 图片模型等跨场景能力
+├── tools/build_scene.py      # 场景资源包构建工具
+└── bilibili/quiz/
+    ├── helper/               # B 站转正答题专用协议和工作流
+    ├── config.template.yaml  # 不含设备和密钥的配置模板
+    ├── main.py               # 场景唯一运行入口
+    ├── resource_hook.py      # 题库查看、导入、导出固定 Hook
+    ├── test.py               # 指定本地图的模型与点击标注测试
+    └── scene.yaml
 ```
 
-详细的放置规则和开发约束见 [AGENTS.md](AGENTS.md)。
+详细放置规则和开发约束见 [AGENTS.md](AGENTS.md)，答题完整实现链路见
+[docs/bilibili_quiz逻辑.md](docs/bilibili_quiz逻辑.md)。
 
 ## 安装
 
-建议使用 Python 3.10 及以上版本和独立虚拟环境：
+使用 Python 3.10 及以上版本和独立虚拟环境：
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -31,13 +32,26 @@ python3 -m pip install -r requirements.txt
 
 ## 配置
 
-先复制模板并填写本地配置：
+复制模板并编辑本地配置：
 
 ```bash
 cp bilibili/quiz/config.template.yaml bilibili/quiz/config.yaml
 ```
 
-设备 ID、主机地址和请求超时属于单次运行参数，不写入配置文件。
+至少需要：
+
+1. 把 `captcha_model.base_url` 中的 `{WorkspaceId}` 替换为真实百炼业务空间 ID；
+2. 按需修改 `answer_model` 和 `captcha_model` 的地址与模型名；
+3. 填写两组模型的 `api_key`，或设置环境变量
+   `DASHSCOPE_API_KEY`；
+4. `question_bank.path` 默认在配置文件同级创建共享 SQLite 题库。
+
+设备 ID、主机地址和 VMOS 请求超时属于单次运行参数，不写入 YAML。
+
+普通题由 RapidOCR 提取文字，先查询题库，未命中才调用文本模型。验证码只把本地
+裁剪并编号后的候选卡片组合图编码为 `data:image/png;base64,...` 发送给
+DashScope，不需要公网 URL 或临时截图文件。提前交卷后继续由 RapidOCR 识别晋级
+成功页和昵称弹窗，文本模型生成一次影视推广主题昵称后通过 VMOS 输入接口填写。
 
 ## 运行与打包
 
@@ -47,50 +61,40 @@ python3 bilibili/quiz/main.py \
   --device-id "VMOS_DEVICE_ID" \
   --device-host "192.0.2.10" \
   --request-timeout 30
+
 python3 tools/build_scene.py bilibili/quiz
 ```
 
-产物写入 `dist/<场景ID>-<场景版本>.vmos-scene`。构建全部包含 `scene.yaml` 的任务：
+场景先按包名恢复 B 站并使用 RapidOCR 判断页面。题目点击使用 OCR 框；验证码候选、
+确认和刷新坐标全部由本地图片布局检测产生，视觉模型只返回候选 ID 顺序。昵称确定
+后必须识别到完整结束页，再按最新 OCR 框点击“退出答题”，接口成功后结束进程。
+
+场景资源在 `scene.yaml.resources` 中声明。客户端按资源名称动态生成查看、导入和
+导出菜单，并调用 `main.py` 同目录固定名称的 `resource_hook.py`；题库路径、SQLite
+校验、导入和一致性快照导出都由 Hook 读取用户配置后执行，不写入客户端代码。
+
+`execution.dry_run: true` 仍会执行 OCR、题库查询和必要模型调用，但不会点击或写
+题库。App 内导航由 `navigation.skip` 独立控制。
+
+`logging.level: DEBUG` 会输出完整提示词、原始模型文本、usage、图片摘要和坐标映射，
+但不会输出 API Key 或 Base64 正文。所有应用日志统一写入 stdout，不再把 INFO
+显示为 `[stderr]`。
+
+## 指定本地图验证
+
+`bilibili/quiz/test.py` 使用正式 OCR、题库只读查询、验证码裁剪、提示词和点击点
+算法。它会打印决策结果并输出原图打点 PNG；验证码还会输出实际发送给模型的
+`.model-input.png` 组合图：
 
 ```bash
-python3 tools/build_scene.py --all
+export BILIBILI_QUIZ_TEST_IMAGE="/absolute/path/captcha.png"
+export BILIBILI_QUIZ_TEST_CONFIG="/absolute/path/config.yaml"
+# 可选；不设置时输出到输入图片同目录。
+export BILIBILI_QUIZ_TEST_OUTPUT="/absolute/path/captcha-clicks.png"
+
+python3 -m unittest \
+  bilibili.quiz.test.LocalImageModelValidationTest.test_given_image_and_render_click_points \
+  -v
 ```
 
-发布场景新版本时修改对应 `scene.yaml` 的 `version`；运行协议或公共 SDK 发生不兼容
-变化时再修改根 `VERSION`，并同步各场景的 `sdk_version`。
-
-脚本始终先按包名启动 B 站，不指定具体 Activity；启动后会用 OCR 判断当前是否已在
-答题流程。若命中“第 X/Y 题”或验证码页面特征，会直接进入处理循环，不再重复点击
-“我的”和“挑战转正答题”。确认不在答题流程时，脚本才会启动
-`tv.danmaku.bili.MainActivityV2`，等待主页面稳定后继续导航。
-
-需要只截图、OCR，不调用模型也不点击答案时，修改 `config.yaml`：
-
-```yaml
-navigation:
-  skip: true
-
-execution:
-  dry_run: true
-  once: true
-```
-
-`navigation.skip: true` 只会跳过启动 `MainActivityV2` 后的 App 内导航点击，不会
-跳过按包名启动 B 站、答题页判断和不在答题页时的主页面回退。
-
-需要审查接口选择器回退、OCR 行数等细节时，将 `logging.level` 改为 `DEBUG`。
-VMOS 请求地址由标准运行参数按官方“云机外 HTTP 调用”规范自动构造。
-
-`ocr.interval_range` 使用 `"最小秒数,最大秒数"` 格式，例如 `"5,8"`。脚本首次
-立即识别；成功点击答案且任务需要继续时，才会在该范围内随机等待，然后识别下一题。
-验证码、识别失败、页面未翻题、dry-run、低置信度或接口异常等可恢复分支使用
-`execution.retry_interval_range` 等待后重试，避免无间隔请求设备或模型。
-
-验证码页面当前只记录 OCR 上下文，不会自动识别或点击。
-
-同一题再次出现时，脚本会区分“仍在等待翻题”和“已经答错”：只有未出现明确反馈时
-才随机等待；若选项变成“别气馁，……”，脚本会排除已经答错的选项，不再调用模型，
-按原选项顺序直接点击下一个尚未尝试的选项。
-
-如果 OCR 在页面底部识别到“提前交卷”，脚本会优先按该文字框坐标直接点击，不再解析
-或回答当前题目；`dry_run: true` 时只记录命中信息，不执行点击。
+未设置 `BILIBILI_QUIZ_TEST_IMAGE` 时测试会安全跳过，不产生模型费用。

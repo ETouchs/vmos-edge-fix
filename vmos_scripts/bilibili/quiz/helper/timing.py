@@ -10,6 +10,23 @@ import time
 LOGGER = logging.getLogger(__name__)
 
 
+def wait_page_transition(delay_ms: int, trigger: str, answered_count: int) -> float:
+    """点击接口成功后按毫秒等待页面跳转，并返回实际等待秒数。
+
+    该固定缓冲与随机重试间隔职责不同：先给 Android 页面处理点击和启动跳转的
+    时间，再开始计算下一轮截图前的随机间隔。
+    """
+    wait_seconds = delay_ms / 1000
+    LOGGER.info(
+        "等待页面跳转：trigger=%s delay_ms=%d answered_count=%d",
+        trigger,
+        delay_ms,
+        answered_count,
+    )
+    time.sleep(wait_seconds)
+    return wait_seconds
+
+
 def wait_random_interval(
     interval_range: tuple[float, float],
     trigger: str,

@@ -3,13 +3,18 @@ import {
   CUSTOM_SCENE_EVENTS,
   type CustomSceneRecord,
   type ImportScenePayload,
+  type ImportSceneResourcePayload,
   type PythonEnvironmentStatus,
   type ReadSceneLogPayload,
   type SaveSceneConfigPayload,
   type SceneEnvironmentStatus,
+  type SceneResourceManifest,
+  type SceneResourcePayload,
+  type SceneResourceView,
   type SceneRunRecord,
   type SceneRunTaskRecord,
-  type StartSceneRunPayload
+  type StartSceneRunPayload,
+  type ViewSceneResourcePayload
 } from '@shared/ipc/customScene.types'
 import { customSceneManager, sceneProcessManager } from '../../store/managers'
 import { logger } from '../../logger'
@@ -56,6 +61,29 @@ export function registerCustomSceneHandlers(): void {
     success: true,
     data: customSceneManager.getIconDataUrl(sceneId)
   }))
+
+  handle<string, SceneResourceManifest[]>(CUSTOM_SCENE_EVENTS.LIST_RESOURCES, async (sceneId) => ({
+    success: true,
+    data: customSceneManager.listResources(sceneId)
+  }))
+
+  handle<ImportSceneResourcePayload, void>(CUSTOM_SCENE_EVENTS.IMPORT_RESOURCE, async (payload) => {
+    await customSceneManager.importResource(payload)
+    return { success: true }
+  })
+
+  handle<SceneResourcePayload, string>(CUSTOM_SCENE_EVENTS.EXPORT_RESOURCE, async (payload) => ({
+    success: true,
+    data: await customSceneManager.exportResource(payload)
+  }))
+
+  handle<ViewSceneResourcePayload, SceneResourceView>(
+    CUSTOM_SCENE_EVENTS.VIEW_RESOURCE,
+    async (payload) => ({
+      success: true,
+      data: await customSceneManager.viewResource(payload)
+    })
+  )
 
   handle<SaveSceneConfigPayload, void>(CUSTOM_SCENE_EVENTS.SAVE_CONFIG, async (payload) => {
     customSceneManager.saveConfig(payload.sceneId, payload.content)

@@ -9,6 +9,10 @@ export const CUSTOM_SCENE_EVENTS = {
   SAVE_CONFIG: 'customScene:saveConfig',
   CONFIRM_CONFIG: 'customScene:confirmConfig',
   GET_ICON: 'customScene:getIcon',
+  LIST_RESOURCES: 'customScene:listResources',
+  IMPORT_RESOURCE: 'customScene:importResource',
+  EXPORT_RESOURCE: 'customScene:exportResource',
+  VIEW_RESOURCE: 'customScene:viewResource',
   CHECK_ENVIRONMENT: 'customScene:checkEnvironment',
   CHECK_PYTHON_ENVIRONMENT: 'customScene:checkPythonEnvironment',
   GET_PYTHON_CONFIG: 'customScene:getPythonConfig',
@@ -41,6 +45,21 @@ export interface SceneManifest {
   requirements: string
   icon: string | null
   requestTimeoutDefault: number
+  resourceHook: string | null
+  resources: SceneResourceManifest[]
+}
+
+export interface SceneResourceViewerColumn {
+  key: string
+  label: string
+}
+
+export interface SceneResourceManifest {
+  id: string
+  name: string
+  description: string
+  extensions: string[]
+  actions: Array<'view' | 'import' | 'export'>
 }
 
 export type SceneConfigState = 'ready' | 'needs_merge'
@@ -130,6 +149,29 @@ export interface ImportScenePayload {
 export interface SaveSceneConfigPayload {
   sceneId: string
   content: string
+}
+
+export interface SceneResourcePayload {
+  sceneId: string
+  resourceId: string
+}
+
+export interface ImportSceneResourcePayload extends SceneResourcePayload {
+  filePath: string
+}
+
+export interface ViewSceneResourcePayload extends SceneResourcePayload {
+  page: number
+  pageSize: number
+}
+
+export interface SceneResourceView {
+  resource: SceneResourceManifest
+  columns: SceneResourceViewerColumn[]
+  rows: Array<Record<string, string | number | null>>
+  total: number
+  page: number
+  pageSize: number
 }
 
 export interface StartSceneRunPayload {

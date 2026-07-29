@@ -1,0 +1,930 @@
+"""B 站转正答题的 OCR 分类、题库决策与验证码工作流。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from bilibili.helper import BilibiliApp
+from bilibili.quiz.helper.answer_model import QuizAnswerModel
+from bilibili.quiz.helper.captcha import (
+    MAX_CAPTCHA_ATTEMPTS,
+    refresh_captcha,
+    submit_captcha,
+)
+from bilibili.quiz.helper.captcha_vision import CaptchaLayoutDetector, CaptchaMatcher
+from bilibili.quiz.helper.config import QuizConfig
+from bilibili.quiz.helper.question_bank import (
+    QuestionBank,
+    QuestionIdentity,
+    build_question_identity,
+    normalize_quiz_text,
+)
+from bilibili.quiz.helper.quiz import (
+    detect_early_submit,
+    detect_nickname_dialog,
+    detect_promotion_success,
+    detect_quiz_complete,
+    detect_quiz_page,
+    detect_wrong_answer_options,
+    extract_quiz,
+    next_retry_option_index,
+    page_kind,
+    quiz_payload,
+    random_ocr_click_point,
+)
+from bilibili.quiz.helper.timing import (
+    wait_page_transition,
+    wait_random_interval,
+)
+from common_helper import OcrLine, png_size, run_ocr
+from vmos_helper import ControlApiClient
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PendingAnswer:
+    """已点击、等待下一截图确认的答案。"""
+
+    identity: QuestionIdentity
+    answer_index: int
+    answer_normalized: str
+    source: str
+
+
+class QuizWorkflow:
+    """编排单台 VMOS 设备上的混合识别答题生命周期。"""
+
+    def __init__(
+        self,
+        app: BilibiliApp,
+        device: ControlApiClient,
+        config: QuizConfig,
+        ocr_engine: Any,
+        answer_model: QuizAnswerModel,
+        captcha_detector: CaptchaLayoutDetector,
+        captcha_matcher: CaptchaMatcher,
+        question_bank: QuestionBank | None,
+    ) -> None:
+        self.app = app
+        self.device = device
+        self.config = config
+        self.ocr_engine = ocr_engine
+        self.answer_model = answer_model
+        self.captcha_detector = captcha_detector
+        self.captcha_matcher = captcha_matcher
+        self.question_bank = question_bank
+        self.answered_count = 0
+        self.pending: PendingAnswer | None = None
+        self.last_clicked_option_index: int | None = None
+        self.attempted_option_indices: set[int] = set()
+        self.captcha_attempt_count = 0
+        self.submitted_captcha_hashes: set[str] = set()
+        self.generated_nickname: str | None = None
+        self.nickname_entered = False
+        self.nickname_confirm_clicked = False
+
+    def navigate_to_quiz(self) -> None:
+        """按包名恢复 B 站，并通过 OCR 判断是否需要重新导航。"""
+        self.app.start()
+        time.sleep(self.config.navigation.delay)
+        LOGGER.info("B 站启动完成，开始通过 RapidOCR 判断当前页面")
+        try:
+            image = self.device.screenshot_png()
+            lines = run_ocr(
+                image,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"启动后 OCR 页面判断失败，为避免切走答题页已停止导航：{exc}"
+            ) from exc
+        marker = detect_quiz_page(lines)
+        if marker is not None:
+            LOGGER.info(
+                "OCR 命中答题流程特征，保留当前页面并跳过导航：marker=%s",
+                marker,
+            )
+            return
+        LOGGER.info("OCR 未命中答题流程，启动 MainActivityV2")
+        self.app.start_main_activity()
+        time.sleep(self.config.navigation.delay)
+        if self.config.navigation.skip:
+            LOGGER.warning(
+                "navigation.skip=true，跳过“我的”和“挑战转正答题”点击"
+            )
+            return
+        self.app.click_text("我的", self.config.navigation.node_wait_timeout)
+        time.sleep(self.config.navigation.delay)
+        self.app.click_text(
+            "挑战转正答题",
+            self.config.navigation.node_wait_timeout,
+        )
+        time.sleep(self.config.navigation.delay)
+
+    def run(self) -> int:
+        """持续截图，按 OCR 页面类型分发题目或验证码处理。"""
+        while True:
+            LOGGER.info("开始获取设备截图并执行 RapidOCR 页面识别")
+            try:
+                image = self.device.screenshot_png()
+                width, height = png_size(image)
+                lines = run_ocr(
+                    image,
+                    self.config.ocr.min_score,
+                    self.ocr_engine,
+                )
+                kind = page_kind(lines, height)
+                LOGGER.info(
+                    "OCR 页面分类完成：type=%s width=%d height=%d line_count=%d",
+                    kind,
+                    width,
+                    height,
+                    len(lines),
+                )
+                LOGGER.debug(
+                    "OCR 识别行：%s",
+                    json.dumps(
+                        [line.as_dict() for line in lines],
+                        ensure_ascii=False,
+                    ),
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "截图或 OCR 失败，本轮不点击：stage=page_recognition error=%s",
+                    exc,
+                )
+                if self.config.execution.once:
+                    return self._finish(1, "once 页面识别失败")
+                self._wait_retry("页面识别失败，等待后重试")
+                continue
+
+            if kind != "captcha":
+                self.captcha_attempt_count = 0
+            if kind == "quiz_complete":
+                self._confirm_pending("进入答题完成页")
+                exit_code = self._handle_quiz_complete(lines, width, height)
+            elif self.nickname_confirm_clicked and kind != "nickname_dialog":
+                exit_code = self._handle_post_nickname_page(kind, lines)
+            elif kind == "question":
+                exit_code = self._handle_question(lines, width, height)
+            elif kind == "captcha":
+                self._confirm_pending("进入验证码页面")
+                exit_code = self._handle_captcha(image, lines, width, height)
+            elif kind == "early_submit":
+                self._confirm_pending("进入提前交卷页面")
+                exit_code = self._handle_early_submit(lines, width, height)
+            elif kind == "promotion_success":
+                self._confirm_pending("进入晋级成功页面")
+                exit_code = self._handle_promotion_success(lines, width, height)
+            elif kind == "nickname_dialog":
+                self._confirm_pending("进入昵称设置弹窗")
+                exit_code = self._handle_nickname_dialog(lines, width, height)
+            else:
+                exit_code = self._handle_unknown()
+            if exit_code is not None:
+                return exit_code
+
+    def _handle_question(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """执行题库优先、模型兜底和答错纠正的普通题流程。"""
+        try:
+            question_lines, options = extract_quiz(
+                lines,
+                height,
+                self.config.ocr.option_count,
+            )
+            if len(options) < 2:
+                raise RuntimeError(f"答案选项不足 2 个：{len(options)}")
+        except RuntimeError as exc:
+            LOGGER.warning("本轮普通题解析失败：%s", exc)
+            if self.config.execution.once:
+                return self._finish(1, "once 普通题解析失败")
+            self._wait_retry("普通题解析失败")
+            return None
+
+        question_text = "".join(line.text for line in question_lines)
+        normalized_question = normalize_quiz_text(question_text)
+        wrong_indices = detect_wrong_answer_options(options)
+        same_as_pending = (
+            self.pending is not None
+            and normalized_question == self.pending.identity.question_normalized
+        )
+
+        if self.pending is not None and not same_as_pending:
+            self._confirm_pending("OCR 识别到下一道题")
+            self.attempted_option_indices.clear()
+            self.last_clicked_option_index = None
+
+        identity: QuestionIdentity
+        if wrong_indices and same_as_pending and self.pending is not None:
+            identity = self.pending.identity
+            self.attempted_option_indices.update(wrong_indices)
+            self.attempted_option_indices.add(self.pending.answer_index)
+            self._mark_pending_wrong()
+            direct_retry = next_retry_option_index(
+                len(options),
+                self.attempted_option_indices,
+                self.last_clicked_option_index,
+            )
+            LOGGER.warning(
+                "触发答错反馈：key=%s feedback_indices=%s excluded=%s "
+                "next_index=%s model_call=skipped",
+                identity.key,
+                sorted(wrong_indices),
+                sorted(self.attempted_option_indices),
+                direct_retry,
+            )
+            if direct_retry is None:
+                if self.config.execution.once:
+                    return self._finish(1, "once 所有选项均已排除")
+                self._wait_retry("所有选项均已排除")
+                return None
+        elif same_as_pending:
+            LOGGER.info(
+                "页面仍是上一题且没有答错反馈，跳过重复点击：question=%s",
+                question_text,
+            )
+            if self.config.execution.once:
+                return self._finish(0, "once 页面未翻题")
+            self._wait_retry("页面仍是上一题，等待反馈")
+            return None
+        else:
+            try:
+                identity = build_question_identity(
+                    question_text,
+                    [option.text for option in options],
+                )
+            except RuntimeError as exc:
+                LOGGER.warning("题目无法建立安全索引：%s", exc)
+                if self.config.execution.once:
+                    return self._finish(1, "once 题目索引失败")
+                self._wait_retry("题目索引失败")
+                return None
+            self.attempted_option_indices.clear()
+            self.last_clicked_option_index = None
+            direct_retry = None
+            if self.question_bank is not None:
+                try:
+                    wrong_texts = self.question_bank.known_wrong(identity)
+                    self.attempted_option_indices.update(
+                        index
+                        for index, text in enumerate(identity.options_normalized)
+                        if text in wrong_texts
+                    )
+                except Exception as exc:
+                    self._disable_bank("读取错误答案集合", exc)
+
+        selected_index: int
+        decision_source: str
+        confidence = 1.0
+        if direct_retry is not None:
+            selected_index = direct_retry
+            decision_source = "wrong_feedback"
+        else:
+            bank_hit = None
+            if self.question_bank is not None:
+                try:
+                    bank_hit = self.question_bank.lookup(identity)
+                except Exception as exc:
+                    self._disable_bank("查询题库", exc)
+            if (
+                bank_hit is not None
+                and bank_hit.answer_index not in self.attempted_option_indices
+            ):
+                selected_index = bank_hit.answer_index
+                decision_source = "question_bank"
+            else:
+                payload = quiz_payload(
+                    question_lines,
+                    options,
+                    self.attempted_option_indices,
+                )
+                if not payload["options"]:
+                    if self.config.execution.once:
+                        return self._finish(1, "once 无剩余候选项")
+                    self._wait_retry("无剩余候选项")
+                    return None
+                LOGGER.info(
+                    "题库没有可安全复用的答案，开始请求答题模型："
+                    "key=%s question=%s option_count=%d",
+                    identity.key,
+                    identity.question_raw,
+                    len(payload["options"]),
+                )
+                try:
+                    answer = self.answer_model.choose(payload)
+                except RuntimeError as exc:
+                    LOGGER.warning("答题模型决策失败：%s", exc)
+                    if self.config.execution.once:
+                        return self._finish(1, "once 答题模型失败")
+                    self._wait_retry("答题模型失败")
+                    return None
+                if answer.confidence < self.config.answer_model.min_confidence:
+                    LOGGER.warning(
+                        "答题模型置信度不足：confidence=%.3f threshold=%.3f",
+                        answer.confidence,
+                        self.config.answer_model.min_confidence,
+                    )
+                    if self.config.execution.once:
+                        return self._finish(1, "once 答题模型置信度不足")
+                    self._wait_retry("答题模型置信度不足")
+                    return None
+                selected_index = answer.answer_index
+                decision_source = "answer_model"
+                confidence = answer.confidence
+
+        selected = options[selected_index]
+        x, y = random_ocr_click_point(
+            selected,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "题目决策完成：key=%s answer_index=%d answer=%s "
+            "confidence=%.3f source=%s click=(%d,%d) dry_run=%s",
+            identity.key,
+            selected_index,
+            selected.text,
+            confidence,
+            decision_source,
+            x,
+            y,
+            self.config.execution.dry_run,
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 题目处理完成")
+            self._wait_retry("dry-run 已跳过题目点击和题库写入")
+            return None
+
+        try:
+            self.device.click(x, y)
+        except RuntimeError as exc:
+            return self._handle_action_error(
+                "answer_click",
+                f"key={identity.key} index={selected_index} error={exc}",
+            )
+
+        self.last_clicked_option_index = selected_index
+        self.attempted_option_indices.add(selected_index)
+        self.pending = PendingAnswer(
+            identity,
+            selected_index,
+            identity.options_normalized[selected_index],
+            decision_source,
+        )
+        if (
+            self.question_bank is not None
+            and decision_source != "question_bank"
+        ):
+            try:
+                self.question_bank.stage(
+                    identity,
+                    selected_index,
+                    decision_source,
+                )
+            except Exception as exc:
+                self._disable_bank("暂存答案", exc)
+        self.answered_count += 1
+        if self.config.execution.once:
+            return self._finish(0, "once 已点击答案")
+        if (
+            self.config.execution.max_questions > 0
+            and self.answered_count >= self.config.execution.max_questions
+        ):
+            return self._finish(0, "达到 max_questions")
+        wait_page_transition(
+            self.config.click.page_transition_delay_ms,
+            "答案点击接口成功，等待 Android 页面响应",
+            self.answered_count,
+        )
+        self._wait_retry("页面跳转缓冲结束，等待下一轮截图")
+        return None
+
+    def _handle_captcha(
+        self,
+        image: bytes,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """检测验证码局部布局，执行一次小图字形匹配并安全操作。"""
+        if self.captcha_attempt_count >= MAX_CAPTCHA_ATTEMPTS:
+            LOGGER.error(
+                "验证码处理次数达到上限：attempt=%d/%d，等待人工处理",
+                self.captcha_attempt_count,
+                MAX_CAPTCHA_ATTEMPTS,
+            )
+            if self.config.execution.once:
+                return self._finish(1, "once 验证码达到上限")
+            self._wait_retry("验证码达到处理上限")
+            return None
+
+        try:
+            layout = self.captcha_detector.detect(image, lines)
+        except RuntimeError as exc:
+            self.captcha_attempt_count += 1
+            LOGGER.warning(
+                "验证码本地布局检测失败，因刷新按钮未通过校验而不盲点："
+                "attempt=%d/%d error=%s",
+                self.captcha_attempt_count,
+                MAX_CAPTCHA_ATTEMPTS,
+                exc,
+            )
+            if self.config.execution.once:
+                return self._finish(1, "once 验证码布局失败")
+            self._wait_retry("验证码布局检测失败")
+            return None
+
+        if layout.digest in self.submitted_captcha_hashes:
+            LOGGER.info("验证码组合图与已提交内容相同，跳过重复点击")
+            if self.config.execution.once:
+                return self._finish(0, "once 验证码已提交")
+            self._wait_retry("验证码提交后页面尚未变化")
+            return None
+
+        self.captcha_attempt_count += 1
+        try:
+            result, _ = self.captcha_matcher.match(layout)
+        except RuntimeError as exc:
+            refreshed = refresh_captcha(
+                layout,
+                width,
+                height,
+                self.device,
+                self.config.click.jitter,
+                self.config.execution.dry_run,
+                f"视觉匹配失败：{exc}",
+            )
+            LOGGER.warning(
+                "验证码视觉匹配失败后的刷新结果：refreshed=%s attempt=%d/%d",
+                refreshed,
+                self.captcha_attempt_count,
+                MAX_CAPTCHA_ATTEMPTS,
+            )
+            if self.config.execution.once:
+                return self._finish(
+                    0 if self.config.execution.dry_run else int(not refreshed),
+                    "once 验证码视觉匹配失败",
+                )
+            self._wait_retry("验证码视觉匹配失败")
+            return None
+
+        low_matches = [
+            match
+            for match in result.matches
+            if match.confidence
+            < self.config.captcha_model.min_match_confidence
+        ]
+        if (
+            result.confidence < self.config.captcha_model.min_confidence
+            or low_matches
+        ):
+            refreshed = refresh_captcha(
+                layout,
+                width,
+                height,
+                self.device,
+                self.config.click.jitter,
+                self.config.execution.dry_run,
+                "验证码匹配置信度不足",
+            )
+            LOGGER.warning(
+                "验证码匹配置信度不足：overall=%.3f low_orders=%s "
+                "refreshed=%s",
+                result.confidence,
+                [match.order for match in low_matches],
+                refreshed,
+            )
+            if self.config.execution.once:
+                return self._finish(
+                    0 if self.config.execution.dry_run else int(not refreshed),
+                    "once 验证码置信度不足",
+                )
+            self._wait_retry("验证码置信度不足")
+            return None
+
+        success = submit_captcha(
+            layout,
+            result,
+            width,
+            height,
+            self.device,
+            self.config.click.jitter,
+            self.config.execution.dry_run,
+        )
+        LOGGER.info(
+            "验证码处理完成：success=%s dry_run=%s attempt=%d/%d "
+            "match_ids=%s",
+            success,
+            self.config.execution.dry_run,
+            self.captcha_attempt_count,
+            MAX_CAPTCHA_ATTEMPTS,
+            [match.candidate_id for match in result.matches],
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 验证码处理完成")
+            self._wait_retry("dry-run 已跳过验证码点击")
+            return None
+        if success:
+            self.submitted_captcha_hashes.add(layout.digest)
+            if self.config.execution.once:
+                return self._finish(0, "once 验证码提交完成")
+            self._wait_retry("验证码提交成功")
+            return None
+        if self.captcha_attempt_count < MAX_CAPTCHA_ATTEMPTS:
+            refresh_captcha(
+                layout,
+                width,
+                height,
+                self.device,
+                self.config.click.jitter,
+                False,
+                "验证码点击或确认失败",
+            )
+        if self.config.execution.once:
+            return self._finish(1, "once 验证码提交失败")
+        self._wait_retry("验证码提交失败")
+        return None
+
+    def _handle_early_submit(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        target = detect_early_submit(lines, height)
+        if target is None:
+            return self._handle_unknown()
+        x, y = random_ocr_click_point(
+            target,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "提前交卷点击计划：text=%s bbox=(%d,%d,%d,%d) "
+            "click=(%d,%d) dry_run=%s",
+            target.text,
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+            x,
+            y,
+            self.config.execution.dry_run,
+        )
+        if not self.config.execution.dry_run:
+            try:
+                self.device.click(x, y)
+            except RuntimeError as exc:
+                return self._handle_action_error("early_submit", str(exc))
+        if self.config.execution.once:
+            return self._finish(0, "once 提前交卷处理完成")
+        self._wait_retry("提前交卷处理完成")
+        return None
+
+    def _handle_promotion_success(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """点击晋级成功页的设置昵称入口，并继续等待昵称弹窗。"""
+        target = detect_promotion_success(lines)
+        if target is None:
+            LOGGER.warning("晋级成功页缺少可安全定位的设置昵称入口，本轮不点击")
+            if self.config.execution.once:
+                return self._finish(1, "once 设置昵称入口识别失败")
+            self._wait_retry("设置昵称入口识别失败")
+            return None
+        x, y = random_ocr_click_point(
+            target,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "晋级成功页面处理：action=click_set_nickname "
+            "text=%s bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
+            target.text,
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+            x,
+            y,
+            self.config.execution.dry_run,
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 晋级成功页处理完成")
+            self._wait_retry("dry-run 已跳过设置昵称入口点击")
+            return None
+        try:
+            self.device.click(x, y)
+        except RuntimeError as exc:
+            return self._handle_action_error("set_nickname_entry", str(exc))
+        if self.config.execution.once:
+            return self._finish(0, "once 已点击设置昵称入口")
+        wait_page_transition(
+            self.config.click.page_transition_delay_ms,
+            "设置昵称入口点击成功，等待昵称弹窗",
+            self.answered_count,
+        )
+        self._wait_retry("昵称弹窗跳转缓冲结束，等待下一轮截图")
+        return None
+
+    def _handle_nickname_dialog(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """生成并输入昵称；点击确定后进入预留的后续页面识别阶段。"""
+        dialog = detect_nickname_dialog(lines)
+        if dialog is None:
+            return self._handle_unknown()
+        if self.nickname_confirm_clicked:
+            LOGGER.info("昵称确定已点击但弹窗仍存在，跳过重复输入和重复确认")
+            if self.config.execution.once:
+                return self._finish(0, "once 昵称确认后弹窗仍存在")
+            self._wait_retry("昵称确认后弹窗仍存在")
+            return None
+        if self.nickname_entered and dialog.input_line is not None:
+            # /input/text 返回成功只代表接口已处理请求；若新截图仍显示占位语，说明
+            # 文本没有真正进入目标输入框，不能继续点击仍可能禁用的确定按钮。
+            self.nickname_entered = False
+            LOGGER.warning(
+                "昵称输入接口已返回成功，但最新截图仍显示输入占位语；"
+                "重置输入状态并等待重新定位"
+            )
+            if self.config.execution.once:
+                return self._finish(1, "once 昵称文本未进入输入框")
+            self._wait_retry("昵称文本未进入输入框")
+            return None
+        if self.generated_nickname is None:
+            try:
+                self.generated_nickname = self.answer_model.generate_nickname()
+            except RuntimeError as exc:
+                LOGGER.warning("昵称生成失败，本轮不输入：%s", exc)
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称生成失败")
+                self._wait_retry("昵称生成失败")
+                return None
+
+        if not self.nickname_entered:
+            if dialog.input_line is None:
+                LOGGER.warning("昵称弹窗未识别到输入框占位语，本轮不盲点")
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称输入框识别失败")
+                self._wait_retry("昵称输入框识别失败")
+                return None
+            input_x, input_y = random_ocr_click_point(
+                dialog.input_line,
+                self.config.click.jitter,
+                width,
+                height,
+            )
+            LOGGER.info(
+                "昵称输入计划：nickname=%s input_text=%s "
+                "input_bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
+                self.generated_nickname,
+                dialog.input_line.text,
+                dialog.input_line.left,
+                dialog.input_line.top,
+                dialog.input_line.right,
+                dialog.input_line.bottom,
+                input_x,
+                input_y,
+                self.config.execution.dry_run,
+            )
+            if self.config.execution.dry_run:
+                if self.config.execution.once:
+                    return self._finish(0, "once dry-run 昵称输入计划完成")
+                self._wait_retry("dry-run 已跳过昵称输入")
+                return None
+            try:
+                self.device.click(input_x, input_y)
+                wait_page_transition(
+                    self.config.click.page_transition_delay_ms,
+                    "昵称输入框点击成功，等待输入焦点",
+                    self.answered_count,
+                )
+                self.device.input_text(self.generated_nickname)
+                self.nickname_entered = True
+                wait_page_transition(
+                    self.config.click.page_transition_delay_ms,
+                    "昵称输入成功，等待页面布局稳定",
+                    self.answered_count,
+                )
+            except (RuntimeError, ValueError) as exc:
+                return self._handle_action_error("nickname_input", str(exc))
+            if self.config.execution.once:
+                return self._finish(0, "once 昵称输入完成")
+            # 输入框聚焦后键盘可能弹出并推动弹窗，禁止沿用输入前截图里的确定坐标。
+            # 下一轮重新截图，无论键盘是否出现，都只按当前实际布局定位确定按钮。
+            self._wait_retry("昵称已输入，重新截图定位确定按钮")
+            return None
+
+        confirm_x, confirm_y = random_ocr_click_point(
+            dialog.confirm_line,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "昵称确认计划：nickname=%s confirm_text=%s "
+            "confirm_bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
+            self.generated_nickname,
+            dialog.confirm_line.text,
+            dialog.confirm_line.left,
+            dialog.confirm_line.top,
+            dialog.confirm_line.right,
+            dialog.confirm_line.bottom,
+            confirm_x,
+            confirm_y,
+            self.config.execution.dry_run,
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 昵称确认计划完成")
+            self._wait_retry("dry-run 已跳过昵称确认")
+            return None
+        try:
+            self.device.click(confirm_x, confirm_y)
+        except RuntimeError as exc:
+            return self._handle_action_error("nickname_confirm", str(exc))
+        self.nickname_confirm_clicked = True
+        LOGGER.info(
+            "昵称确定点击成功，进入后续页面预留识别阶段："
+            "nickname=%s confirm=(%d,%d)",
+            self.generated_nickname,
+            confirm_x,
+            confirm_y,
+        )
+        if self.config.execution.once:
+            return self._finish(0, "once 昵称输入并点击确定")
+        wait_page_transition(
+            self.config.click.page_transition_delay_ms,
+            "昵称确定点击成功，等待后续页面",
+            self.answered_count,
+        )
+        self._wait_retry("昵称确定后的页面跳转缓冲结束，等待下一轮截图")
+        return None
+
+    def _handle_post_nickname_page(
+        self,
+        kind: str,
+        lines: list[OcrLine],
+    ) -> int | None:
+        """保留昵称确定后的页面处理口，等待实机截图再定义终止条件。"""
+        LOGGER.info(
+            "昵称确定后的页面待补充识别逻辑：type=%s ocr_texts=%s",
+            kind,
+            json.dumps([line.text for line in lines[:20]], ensure_ascii=False),
+        )
+        if self.config.execution.once:
+            return self._finish(0, "once 已捕获昵称确定后的页面")
+        self._wait_retry("昵称确定后的页面逻辑待补充")
+        return None
+
+    def _handle_quiz_complete(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """联合特征命中后点击退出答题，接口成功才结束当前进程。"""
+        target = detect_quiz_complete(lines)
+        if target is None:
+            LOGGER.warning("答题完成页联合特征不完整，本轮不结束进程")
+            if self.config.execution.once:
+                return self._finish(1, "once 答题完成页校验失败")
+            self._wait_retry("答题完成页校验失败")
+            return None
+        x, y = random_ocr_click_point(
+            target,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "答题完成页识别成功：promotion_success=true "
+            "official_user=true exit_quiz=true；"
+            "exit_bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+            x,
+            y,
+            self.config.execution.dry_run,
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 答题完成页识别成功")
+            self._wait_retry("dry-run 已跳过退出答题点击")
+            return None
+        try:
+            self.device.click(x, y)
+        except RuntimeError as exc:
+            return self._handle_action_error("quiz_complete_exit", str(exc))
+        return self._finish(0, "退出答题点击成功并结束当前执行进程")
+
+    def _handle_unknown(self) -> int | None:
+        LOGGER.warning("OCR 未识别到答题页面类型，本轮不点击")
+        if self.config.execution.once:
+            return self._finish(1, "once 未知页面")
+        self._wait_retry("未知页面")
+        return None
+
+    def _confirm_pending(self, reason: str) -> None:
+        """确认上一答案并清理等待状态。"""
+        if self.pending is None:
+            return
+        pending = self.pending
+        if pending.source == "question_bank":
+            LOGGER.info(
+                "上一答案来自已确认题库，无需重复确认：reason=%s key=%s",
+                reason,
+                pending.identity.key,
+            )
+            self.pending = None
+            return
+        if self.question_bank is not None:
+            try:
+                self.question_bank.confirm(
+                    pending.identity.key,
+                    pending.answer_normalized,
+                )
+            except Exception as exc:
+                self._disable_bank("确认答案", exc)
+        LOGGER.info(
+            "上一答案已由页面跳转确认：reason=%s key=%s answer_index=%d",
+            reason,
+            pending.identity.key,
+            pending.answer_index,
+        )
+        self.pending = None
+
+    def _mark_pending_wrong(self) -> None:
+        """把当前等待答案写入错误集合并清空等待状态。"""
+        if self.pending is None:
+            return
+        pending = self.pending
+        if self.question_bank is not None:
+            try:
+                self.question_bank.mark_wrong(
+                    pending.identity.key,
+                    pending.answer_normalized,
+                )
+            except Exception as exc:
+                self._disable_bank("更新错误答案", exc)
+        self.pending = None
+
+    def _disable_bank(self, stage: str, error: Exception) -> None:
+        LOGGER.warning(
+            "共享题库操作失败，本进程将停用题库并继续使用模型："
+            "stage=%s path=%s error=%s",
+            stage,
+            self.config.question_bank.path,
+            error,
+        )
+        self.question_bank = None
+
+    def _handle_action_error(self, stage: str, detail: str) -> int | None:
+        LOGGER.error("设备动作失败：stage=%s %s", stage, detail)
+        if self.config.execution.once:
+            return self._finish(1, f"once {stage} 失败")
+        self._wait_retry(f"{stage} 失败")
+        return None
+
+    def _wait_retry(self, reason: str) -> None:
+        wait_random_interval(
+            self.config.execution.retry_interval_range,
+            reason,
+            self.answered_count,
+        )
+
+    def _finish(self, exit_code: int, reason: str) -> int:
+        LOGGER.info(
+            "任务结束：reason=%s answered_count=%d exit_code=%d",
+            reason,
+            self.answered_count,
+            exit_code,
+        )
+        return exit_code

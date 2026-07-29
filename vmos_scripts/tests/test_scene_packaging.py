@@ -32,8 +32,18 @@ class ScenePackagingTest(unittest.TestCase):
             self.assertNotIn("config.yaml", names)
             self.assertFalse(any("__pycache__" in name for name in names))
             checksums = json.loads(archive.read("checksums.json"))
+            manifest = json.loads(archive.read("manifest.json"))
             self.assertIn("manifest.json", checksums)
             self.assertNotIn("checksums.json", checksums)
+            self.assertEqual(manifest["resources"][0]["name"], "题库")
+            self.assertEqual(
+                manifest["resources"][0]["actions"],
+                ["view", "import", "export"],
+            )
+            self.assertEqual(
+                manifest["resourceHook"],
+                "payload/bilibili/quiz/resource_hook.py",
+            )
             for name, expected in checksums.items():
                 self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(), expected)
 

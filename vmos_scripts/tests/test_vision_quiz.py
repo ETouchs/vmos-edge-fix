@@ -1,0 +1,679 @@
+"""覆盖 RapidOCR 混合识别、共享题库和验证码安全协议。"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import random
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from bilibili.quiz.helper import (
+    CaptchaLayoutDetector,
+    QuestionBank,
+    build_question_identity,
+    detect_quiz_complete,
+    load_config,
+    normalize_quiz_text,
+    page_kind,
+    parse_captcha_match,
+    parse_generated_nickname,
+    random_pixel_click,
+)
+from bilibili.quiz.helper.answer_model import ModelAnswer
+from bilibili.quiz.helper.timing import wait_page_transition
+from bilibili.quiz.helper.workflow import QuizWorkflow
+from bilibili.quiz.main import configure_logging
+from bilibili.quiz.resource_hook import (
+    export_question_bank,
+    import_question_bank,
+    view_question_bank,
+)
+from common_helper import OcrLine, png_data_url
+from tools.build_scene import ROOT
+
+
+def line(
+    text: str,
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+    score: float = 0.99,
+) -> OcrLine:
+    """构造矩形 OCR 行。"""
+    return OcrLine(
+        text,
+        score,
+        [[left, top], [right, top], [right, bottom], [left, bottom]],
+    )
+
+
+class FakeAnswerModel:
+    """返回固定索引并记录调用次数。"""
+
+    def __init__(self, index: int = 0, confidence: float = 0.99) -> None:
+        self.index = index
+        self.confidence = confidence
+        self.calls = 0
+        self.nickname_calls = 0
+
+    def choose(self, quiz: dict[str, object]) -> ModelAnswer:
+        self.calls += 1
+        return ModelAnswer(self.index, self.confidence, "测试")
+
+    def generate_nickname(self) -> str:
+        self.nickname_calls += 1
+        return "光影Lens"
+
+
+class FakeDevice:
+    """只记录点击，不访问设备。"""
+
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+        self.input_texts: list[str] = []
+
+    def click(self, x: int, y: int) -> None:
+        self.clicks.append((x, y))
+
+    def input_text(self, text: str) -> None:
+        self.input_texts.append(text)
+
+
+class FakeApp:
+    """普通题单元测试不使用的 App 占位对象。"""
+
+
+class DummyCaptcha:
+    """普通题单元测试不使用的验证码占位对象。"""
+
+
+def question_lines(first_option: str = "答案A") -> list[OcrLine]:
+    """构造可被正式题目解析器读取的 OCR 行。"""
+    return [
+        line("第1/10题", 50, 80, 200, 110),
+        line("Python 3.10，发布于哪一年？", 60, 150, 600, 190),
+        line(first_option, 80, 260, 300, 310),
+        line("答案B", 80, 350, 300, 400),
+        line("当前得分12", 50, 1000, 250, 1040),
+    ]
+
+
+class NormalizationAndBankTest(unittest.TestCase):
+    """验证稳定键、状态迁移和答错纠正。"""
+
+    def test_normalization_keeps_letters_digits_and_removes_punctuation(self) -> None:
+        self.assertEqual(
+            normalize_quiz_text("ＡＢＣ，Python-3.10！ 中文？"),
+            "abcpython310中文",
+        )
+
+    def test_identity_ignores_option_order_but_not_numbers(self) -> None:
+        first = build_question_identity("第 10 题？", ["A。答案", "B,答案"])
+        reordered = build_question_identity("第10题!", ["B答案", "A答案"])
+        different = build_question_identity("第 11 题？", ["A答案", "B答案"])
+        self.assertEqual(first.key, reordered.key)
+        self.assertNotEqual(first.key, different.key)
+
+    def test_duplicate_normalized_options_are_rejected(self) -> None:
+        with self.assertRaises(RuntimeError):
+            build_question_identity("题目", ["A。", "Ａ"])
+
+    def test_sqlite_provisional_confirm_lookup_and_wrong_update(self) -> None:
+        identity = build_question_identity("问题？", ["甲。", "乙！"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bank.sqlite3"
+            bank = QuestionBank(path)
+            bank.stage(identity, 1, "answer_model")
+            self.assertIsNone(bank.lookup(identity))
+            self.assertTrue(bank.confirm(identity.key, identity.options_normalized[1]))
+            hit = QuestionBank(path).lookup(
+                build_question_identity("问题", ["乙", "甲"])
+            )
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit.answer_index, 0)
+
+            bank.mark_wrong(identity.key, identity.options_normalized[1])
+            self.assertIsNone(bank.lookup(identity))
+            self.assertEqual(
+                bank.known_wrong(identity),
+                {identity.options_normalized[1]},
+            )
+            bank.stage(identity, 0, "wrong_feedback")
+            self.assertTrue(bank.confirm(identity.key, identity.options_normalized[0]))
+            self.assertEqual(bank.lookup(identity).answer_index, 0)
+
+    def test_two_instances_share_wal_database(self) -> None:
+        identity = build_question_identity("共享题", ["一", "二"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bank.sqlite3"
+            first = QuestionBank(path)
+            second = QuestionBank(path)
+            first.stage(identity, 0, "answer_model")
+            second.confirm(identity.key, identity.options_normalized[0])
+            self.assertEqual(first.lookup(identity).answer_index, 0)
+
+    def test_same_question_falls_back_when_other_option_ocr_changes(self) -> None:
+        stored = build_question_identity("相同题目？", ["正确答案", "错误选项"])
+        current = build_question_identity("相同题目!", ["错误选项OCR", "正确答案"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(stored, 0, "answer_model")
+            self.assertTrue(
+                bank.confirm(stored.key, stored.options_normalized[0])
+            )
+            hit = bank.lookup(current)
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit.answer_index, 1)
+            self.assertEqual(hit.match_type, "normalized_question")
+
+    def test_same_question_conflicting_answers_rejects_fallback(self) -> None:
+        first = build_question_identity("冲突题？", ["甲", "乙"])
+        second = build_question_identity("冲突题？", ["甲", "丙"])
+        current = build_question_identity("冲突题？", ["甲", "丙", "丁"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(first, 0, "answer_model")
+            bank.confirm(first.key, first.options_normalized[0])
+            bank.stage(second, 1, "answer_model")
+            bank.confirm(second.key, second.options_normalized[1])
+            self.assertIsNone(bank.lookup(current))
+
+
+class PageAndCaptchaTest(unittest.TestCase):
+    """验证页面分类、验证码 JSON 和本地布局检测。"""
+
+    def test_page_kind_priority(self) -> None:
+        self.assertEqual(
+            page_kind([line("第1/10题", 0, 0, 10, 10)], 1000),
+            "question",
+        )
+        self.assertEqual(
+            page_kind([line("提前交卷", 0, 700, 100, 750)], 1000),
+            "early_submit",
+        )
+        self.assertEqual(
+            page_kind(
+                [
+                    line("晋级大成功", 0, 300, 300, 360),
+                    line("设置昵称，解锁余下特权", 0, 700, 400, 760),
+                ],
+                1000,
+            ),
+            "promotion_success",
+        )
+        complete_lines = [
+            line("晋级大成功", 0, 300, 300, 360),
+            line("恭喜你成为哔哩哔哩正式用户", 0, 400, 500, 460),
+            line("退出答题", 0, 700, 200, 760),
+        ]
+        self.assertTrue(detect_quiz_complete(complete_lines))
+        self.assertEqual(
+            page_kind(complete_lines, 1000),
+            "quiz_complete",
+        )
+        needs_nickname_lines = [
+            *complete_lines,
+            line("设置昵称，解锁余下特权", 0, 600, 400, 660),
+        ]
+        self.assertIsNone(detect_quiz_complete(needs_nickname_lines))
+        self.assertEqual(
+            page_kind(needs_nickname_lines, 1000),
+            "promotion_success",
+        )
+        self.assertEqual(
+            page_kind(
+                [
+                    line("设置昵称", 0, 200, 200, 250),
+                    line("輸入昵称", 0, 300, 200, 350),
+                    line("确定", 300, 500, 400, 550),
+                ],
+                1000,
+            ),
+            "nickname_dialog",
+        )
+        self.assertEqual(
+            page_kind(
+                [
+                    line("第1/10题", 0, 0, 10, 10),
+                    line("请在下图依次点击：", 0, 100, 200, 130),
+                ],
+                1000,
+            ),
+            "captcha",
+        )
+        self.assertEqual(page_kind([], 1000), "unknown")
+
+    def test_generated_nickname_contract(self) -> None:
+        self.assertEqual(
+            parse_generated_nickname('{"nickname":"光影Lens"}'),
+            "光影Lens",
+        )
+        for content in (
+            '{"nickname":"影视 推荐"}',
+            '{"nickname":"光影Lens","reason":"多余字段"}',
+            '{"nickname":"影视推荐官"}',
+            '{"nickname":"Movie"}',
+            '{"nickname":"光影Lens1"}',
+            '{"nickname":"光影MovieLens"}',
+            "光影推荐官",
+        ):
+            with self.subTest(content=content):
+                with self.assertRaises(RuntimeError):
+                    parse_generated_nickname(content)
+
+    def test_captcha_match_contract(self) -> None:
+        payload = {
+            "schema_version": 1,
+            "confidence": 0.95,
+            "matches": [
+                {"order": 0, "candidate_id": "C3", "confidence": 0.97},
+                {"order": 1, "candidate_id": "C1", "confidence": 0.96},
+            ],
+            "reason": "字形对应",
+        }
+        result = parse_captcha_match(
+            json.dumps(payload, ensure_ascii=False),
+            {"C1", "C2", "C3"},
+        )
+        self.assertEqual(
+            [match.candidate_id for match in result.matches],
+            ["C3", "C1"],
+        )
+        payload["matches"][1]["candidate_id"] = "C3"
+        with self.assertRaises(RuntimeError):
+            parse_captcha_match(json.dumps(payload), {"C1", "C2", "C3"})
+
+    def test_captcha_accepts_long_nonempty_reason(self) -> None:
+        payload = {
+            "schema_version": 1,
+            "confidence": 0.98,
+            "matches": [
+                {"order": 0, "candidate_id": "C1", "confidence": 0.99},
+                {"order": 1, "candidate_id": "C3", "confidence": 0.99},
+            ],
+            "reason": "模型可能忽略简短说明要求并展开字形分析。" * 10,
+        }
+        result = parse_captcha_match(
+            json.dumps(payload, ensure_ascii=False),
+            {"C1", "C2", "C3"},
+        )
+        self.assertEqual(
+            [match.candidate_id for match in result.matches],
+            ["C1", "C3"],
+        )
+
+    def test_captcha_rejects_invalid_order_confidence_and_unknown_id(self) -> None:
+        cases = [
+            {
+                "schema_version": 1,
+                "confidence": 1.1,
+                "matches": [
+                    {"order": 0, "candidate_id": "C1", "confidence": 0.9}
+                ],
+                "reason": "测试",
+            },
+            {
+                "schema_version": 1,
+                "confidence": 0.9,
+                "matches": [
+                    {"order": 1, "candidate_id": "C1", "confidence": 0.9}
+                ],
+                "reason": "测试",
+            },
+            {
+                "schema_version": 1,
+                "confidence": 0.9,
+                "matches": [
+                    {"order": 0, "candidate_id": "C9", "confidence": 0.9}
+                ],
+                "reason": "测试",
+            },
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(RuntimeError):
+                    parse_captcha_match(json.dumps(payload), {"C1"})
+
+    def test_synthetic_captcha_layout_has_candidates_and_buttons(self) -> None:
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("缺少 OpenCV")
+        image = np.full((1280, 720, 3), (20, 40, 80), dtype=np.uint8)
+        cv2.rectangle(image, (40, 250), (680, 1000), (255, 255, 255), -1)
+        cv2.rectangle(image, (60, 390), (660, 830), (40, 90, 30), -1)
+        for center, color in [
+            ((170, 500), (255, 20, 220)),
+            ((380, 610), (255, 220, 20)),
+            ((550, 730), (220, 20, 255)),
+        ]:
+            x, y = center
+            cv2.line(image, (x - 45, y), (x + 45, y), color, 12)
+            cv2.line(image, (x, y - 45), (x, y + 45), color, 12)
+            cv2.rectangle(image, (x - 35, y - 35), (x + 35, y + 35), color, 6)
+        cv2.rectangle(image, (460, 865), (660, 960), (255, 205, 150), -1)
+        cv2.circle(image, (165, 910), 28, (60, 60, 60), 7)
+        ok, encoded = cv2.imencode(".png", image)
+        self.assertTrue(ok)
+        lines = [
+            line("请在下图依次点击：", 65, 285, 340, 330),
+            line("确认", 525, 885, 600, 930),
+        ]
+        layout = CaptchaLayoutDetector().detect(encoded.tobytes(), lines)
+        self.assertGreaterEqual(len(layout.candidates), 3)
+        self.assertGreater(len(layout.model_image), 1000)
+        self.assertNotEqual(layout.confirm_bbox, layout.refresh_bbox)
+
+
+class WorkflowQuestionTest(unittest.TestCase):
+    """验证题库优先、答错更新和 dry-run 零写入。"""
+
+    def _workflow(
+        self,
+        directory: str,
+        model: FakeAnswerModel,
+        dry_run: bool = False,
+        once: bool = True,
+    ) -> tuple[QuizWorkflow, FakeDevice, QuestionBank]:
+        config = load_config(ROOT / "bilibili/quiz/config.template.yaml")
+        config = replace(
+            config,
+            execution=replace(
+                config.execution,
+                once=once,
+                dry_run=dry_run,
+            ),
+        )
+        device = FakeDevice()
+        bank = QuestionBank(Path(directory) / "bank.sqlite3")
+        workflow = QuizWorkflow(
+            FakeApp(),  # type: ignore[arg-type]
+            device,  # type: ignore[arg-type]
+            config,
+            object(),
+            model,  # type: ignore[arg-type]
+            DummyCaptcha(),  # type: ignore[arg-type]
+            DummyCaptcha(),  # type: ignore[arg-type]
+            bank,
+        )
+        return workflow, device, bank
+
+    def test_bank_hit_skips_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, bank = self._workflow(directory, model)
+            identity = build_question_identity(
+                "Python 3.10，发布于哪一年？",
+                ["答案A", "答案B"],
+            )
+            bank.stage(identity, 1, "seed")
+            bank.confirm(identity.key, identity.options_normalized[1])
+            result = workflow._handle_question(question_lines(), 720, 1280)
+            self.assertEqual(result, 0)
+            self.assertEqual(model.calls, 0)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(workflow.pending.answer_index, 1)
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_wrong_feedback_replaces_provisional_answer(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, bank = self._workflow(directory, model)
+            workflow._handle_question(question_lines(), 720, 1280)
+            identity = workflow.pending.identity
+            workflow._handle_question(
+                question_lines("别气馁，再想想"),
+                720,
+                1280,
+            )
+            self.assertEqual(len(device.clicks), 2)
+            self.assertEqual(workflow.pending.answer_index, 1)
+            self.assertIn(
+                identity.options_normalized[0],
+                bank.known_wrong(identity),
+            )
+            self.assertIsNone(bank.lookup(identity))
+            workflow._confirm_pending("测试跳转")
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_dry_run_calls_model_but_does_not_click_or_write(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, bank = self._workflow(directory, model, True)
+            workflow._handle_question(question_lines(), 720, 1280)
+            identity = build_question_identity(
+                "Python 3.10，发布于哪一年？",
+                ["答案A", "答案B"],
+            )
+            self.assertEqual(model.calls, 1)
+            self.assertEqual(device.clicks, [])
+            self.assertIsNone(bank.lookup(identity))
+
+    def test_answer_click_waits_for_transition_before_only_random_interval(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, _, _ = self._workflow(
+                directory,
+                FakeAnswerModel(0),
+                once=False,
+            )
+            events: list[tuple[str, object]] = []
+            with (
+                patch(
+                    "bilibili.quiz.helper.workflow.wait_page_transition",
+                    side_effect=lambda delay_ms, trigger, count: events.append(
+                        ("transition", (delay_ms, trigger, count))
+                    ),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.wait_random_interval",
+                    side_effect=lambda interval, trigger, count: events.append(
+                        ("random", (interval, trigger, count))
+                    ),
+                ),
+            ):
+                result = workflow._handle_question(
+                    question_lines(),
+                    720,
+                    1280,
+                )
+
+            self.assertIsNone(result)
+            self.assertEqual(
+                [event[0] for event in events],
+                ["transition", "random"],
+            )
+            self.assertEqual(
+                events[0][1],
+                (
+                    workflow.config.click.page_transition_delay_ms,
+                    "答案点击接口成功，等待 Android 页面响应",
+                    1,
+                ),
+            )
+            self.assertEqual(
+                events[1][1],
+                (
+                    workflow.config.execution.retry_interval_range,
+                    "页面跳转缓冲结束，等待下一轮截图",
+                    1,
+                ),
+            )
+
+    def test_promotion_success_opens_nickname_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            lines = [
+                line("晋级大成功", 100, 200, 500, 280),
+                line("设置昵称，解锁余下特权", 200, 700, 600, 760),
+            ]
+            with (
+                patch(
+                    "bilibili.quiz.helper.workflow.wait_page_transition"
+                ),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                result = workflow._handle_promotion_success(
+                    lines,
+                    720,
+                    1280,
+                )
+            self.assertIsNone(result)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(device.input_texts, [])
+
+    def test_nickname_confirm_waits_for_complete_page(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            lines = [
+                line("设置昵称", 200, 200, 500, 260),
+                line("输入昵称", 180, 350, 500, 420),
+                line("取消", 180, 500, 300, 560),
+                line("确定", 400, 500, 520, 560),
+            ]
+            with (
+                patch(
+                    "bilibili.quiz.helper.workflow.wait_page_transition"
+                ),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                result = workflow._handle_nickname_dialog(
+                    lines,
+                    720,
+                    1280,
+                )
+                after_input_lines = [
+                    line("设置昵称", 200, 120, 500, 180),
+                    line("光影Lens", 180, 270, 500, 340),
+                    line("取消", 180, 420, 300, 480),
+                    line("确定", 400, 420, 520, 480),
+                ]
+                confirmed = workflow._handle_nickname_dialog(
+                    after_input_lines,
+                    720,
+                    1280,
+                )
+                repeated = workflow._handle_nickname_dialog(
+                    after_input_lines,
+                    720,
+                    1280,
+                )
+            self.assertIsNone(result)
+            self.assertIsNone(confirmed)
+            self.assertIsNone(repeated)
+            self.assertEqual(model.nickname_calls, 1)
+            self.assertEqual(device.input_texts, ["光影Lens"])
+            self.assertEqual(len(device.clicks), 2)
+            self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_quiz_complete_clicks_exit_then_ends_process(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            result = workflow._handle_quiz_complete(
+                [
+                    line("晋级大成功", 100, 200, 500, 280),
+                    line(
+                        "恭喜你成为哔哩哔哩正式用户",
+                        100,
+                        300,
+                        600,
+                        360,
+                    ),
+                    line("退出答题", 200, 700, 500, 760),
+                ],
+                720,
+                1280,
+            )
+            self.assertEqual(result, 0)
+            self.assertEqual(len(device.clicks), 1)
+
+
+class ImageAndLoggingTest(unittest.TestCase):
+    """验证 Base64、随机点和 stdout 日志。"""
+
+    def test_page_transition_delay_converts_milliseconds_to_seconds(
+        self,
+    ) -> None:
+        with patch("bilibili.quiz.helper.timing.time.sleep") as sleep:
+            waited = wait_page_transition(500, "测试点击", 1)
+        self.assertEqual(waited, 0.5)
+        sleep.assert_called_once_with(0.5)
+
+    def test_png_data_url_and_random_click(self) -> None:
+        from PIL import Image
+
+        output = io.BytesIO()
+        Image.new("RGB", (10, 20), "white").save(output, format="PNG")
+        png = output.getvalue()
+        url = png_data_url(png)
+        self.assertTrue(url.startswith("data:image/png;base64,"))
+        self.assertEqual(base64.b64decode(url.split(",", 1)[1]), png)
+        random.seed(7)
+        point = random_pixel_click((10, 20, 100, 120), (55, 70), 10, 200, 200)
+        self.assertTrue(10 < point[0] < 100)
+        self.assertTrue(20 < point[1] < 120)
+
+    def test_info_and_debug_logs_use_stdout(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            configure_logging("DEBUG")
+            logging.info("info-marker")
+            logging.debug("debug-marker")
+        self.assertIn("info-marker", stdout.getvalue())
+        self.assertIn("debug-marker", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+
+class ResourceHookTest(unittest.TestCase):
+    """验证题库资源由场景 Hook 完成查看、快照导出和导入。"""
+
+    def test_question_bank_view_export_and_import(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_path = root / "source.sqlite3"
+            exported_path = root / "exported.sqlite3"
+            imported_path = root / "imported.sqlite3"
+            identity = build_question_identity("资源题？", ["错误", "正确"])
+            bank = QuestionBank(source_path)
+            bank.stage(identity, 1, "answer_model")
+            self.assertTrue(
+                bank.confirm(identity.key, identity.options_normalized[1])
+            )
+
+            viewed = view_question_bank(source_path, 1, 20)
+            self.assertEqual(viewed["total"], 1)
+            self.assertEqual(viewed["rows"][0]["question_raw"], "资源题？")
+
+            export_question_bank(source_path, exported_path)
+            import_question_bank(exported_path, imported_path)
+            imported = QuestionBank(imported_path).lookup(identity)
+            self.assertIsNotNone(imported)
+            self.assertEqual(imported.answer_index, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
