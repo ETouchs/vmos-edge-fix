@@ -12,11 +12,13 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bilibili.quiz.helper import (
     CaptchaLayoutDetector,
     QuestionBank,
+    QuizAnswerModel,
     build_question_identity,
     detect_quiz_complete,
     load_config,
@@ -70,7 +72,7 @@ class FakeAnswerModel:
 
     def generate_nickname(self) -> str:
         self.nickname_calls += 1
-        return "光影Lens"
+        return "光影剧Lens"
 
 
 class FakeDevice:
@@ -253,21 +255,60 @@ class PageAndCaptchaTest(unittest.TestCase):
 
     def test_generated_nickname_contract(self) -> None:
         self.assertEqual(
-            parse_generated_nickname('{"nickname":"光影Lens"}'),
-            "光影Lens",
+            parse_generated_nickname('{"nickname":"光影剧场Lens"}'),
+            "光影剧场Lens",
         )
         for content in (
             '{"nickname":"影视 推荐"}',
-            '{"nickname":"光影Lens","reason":"多余字段"}',
+            '{"nickname":"光影剧Lens","reason":"多余字段"}',
             '{"nickname":"影视推荐官"}',
             '{"nickname":"Movie"}',
-            '{"nickname":"光影Lens1"}',
-            '{"nickname":"光影MovieLens"}',
+            '{"nickname":"剧Box"}',
+            '{"nickname":"光影剧场MovieX"}',
+            '{"nickname":"光影剧M"}',
+            '{"nickname":"光影剧Lens1"}',
             "光影推荐官",
         ):
             with self.subTest(content=content):
                 with self.assertRaises(RuntimeError):
                     parse_generated_nickname(content)
+
+    def test_nickname_requests_use_different_creative_tokens(self) -> None:
+        requests: list[dict[str, object]] = []
+
+        def create(**kwargs: object) -> SimpleNamespace:
+            requests.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"nickname":"光影剧Lens"}'
+                        )
+                    )
+                ]
+            )
+
+        model = QuizAnswerModel.__new__(QuizAnswerModel)
+        model.model = "test-model"
+        model.client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        )
+        with patch(
+            "bilibili.quiz.helper.answer_model.secrets.token_hex",
+            side_effect=["a" * 16, "b" * 16],
+        ):
+            self.assertEqual(model.generate_nickname(), "光影剧Lens")
+            self.assertEqual(model.generate_nickname(), "光影剧Lens")
+
+        user_prompts = [
+            request["messages"][1]["content"]  # type: ignore[index]
+            for request in requests
+        ]
+        self.assertIn("a" * 16, user_prompts[0])
+        self.assertIn("b" * 16, user_prompts[1])
+        self.assertNotEqual(user_prompts[0], user_prompts[1])
 
     def test_captcha_match_contract(self) -> None:
         payload = {
@@ -563,7 +604,7 @@ class WorkflowQuestionTest(unittest.TestCase):
                 )
                 after_input_lines = [
                     line("设置昵称", 200, 120, 500, 180),
-                    line("光影Lens", 180, 270, 500, 340),
+                    line("光影剧Lens", 180, 270, 500, 340),
                     line("取消", 180, 420, 300, 480),
                     line("确定", 400, 420, 520, 480),
                 ]
@@ -581,7 +622,7 @@ class WorkflowQuestionTest(unittest.TestCase):
             self.assertIsNone(confirmed)
             self.assertIsNone(repeated)
             self.assertEqual(model.nickname_calls, 1)
-            self.assertEqual(device.input_texts, ["光影Lens"])
+            self.assertEqual(device.input_texts, ["光影剧Lens"])
             self.assertEqual(len(device.clicks), 2)
             self.assertTrue(workflow.nickname_confirm_clicked)
 

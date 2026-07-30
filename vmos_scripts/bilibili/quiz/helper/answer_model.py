@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,16 +21,15 @@ answerIndex 必须引用真实选项；confidence 为 0 到 1；reason 不超过
 NICKNAME_SYSTEM_PROMPT = """\
 你是一个影视推广账号昵称生成器。
 用户是一名影视剧推广工作者，请生成一个贴合影视、追剧、光影或推荐主题的昵称。
-昵称必须是自然、易记的中英文组合，同时至少包含一个中文汉字和一个英文字母。
-总长度必须为 2 到 8 个字符，只允许中文汉字和英文字母；不含数字、空格、标点、
-引号、平台名或“官方”字样。
+昵称必须是自然、易记的中英文组合，其中中文部分必须为 3 到 5 个汉字，英文部分
+必须为 3 到 5 个英文字母，总长度为 6 到 10 个字符。
+只允许中文汉字和英文字母；不含数字、空格、标点、引号、平台名或“官方”字样。
+用户消息会提供仅用于打散重复结果的创意标识。每次必须基于该标识更换意象和选词，
+但昵称中不得出现或直接改写该标识，也不要复用示例昵称。
 只输出合法 JSON 对象，且只能包含 nickname。
-示例：{"nickname":"光影Lens"}
+格式示例：{"nickname":"光影剧场Lens"}
 """
-NICKNAME_RE = re.compile(
-    r"(?=.{2,8}\Z)(?=.*[\u4e00-\u9fff])(?=.*[A-Za-z])"
-    r"[\u4e00-\u9fffA-Za-z]+"
-)
+NICKNAME_ALLOWED_RE = re.compile(r"[\u4e00-\u9fffA-Za-z]+")
 
 
 def parse_generated_nickname(content: str) -> str:
@@ -41,14 +41,23 @@ def parse_generated_nickname(content: str) -> str:
     if not isinstance(result, dict) or set(result) != {"nickname"}:
         raise RuntimeError("昵称生成模型必须只返回 nickname 字段")
     nickname = result["nickname"]
-    if not isinstance(nickname, str) or not NICKNAME_RE.fullmatch(
-        nickname.strip()
+    if not isinstance(nickname, str):
+        raise RuntimeError(f"昵称必须是字符串：{nickname!r}")
+    nickname = nickname.strip()
+    chinese_count = sum("\u4e00" <= char <= "\u9fff" for char in nickname)
+    english_count = sum(
+        "A" <= char <= "Z" or "a" <= char <= "z" for char in nickname
+    )
+    if (
+        not NICKNAME_ALLOWED_RE.fullmatch(nickname)
+        or not 3 <= chinese_count <= 5
+        or not 3 <= english_count <= 5
     ):
         raise RuntimeError(
-            "昵称必须是 2 到 8 个字符且同时包含中文汉字和英文字母："
+            "昵称必须只包含中文汉字和英文字母，且中文、英文分别为 3 到 5 个字符："
             f"{nickname!r}"
         )
-    return nickname.strip()
+    return nickname
 
 
 @dataclass(frozen=True)
@@ -154,20 +163,31 @@ class QuizAnswerModel:
 
     def generate_nickname(self) -> str:
         """为影视剧推广账号生成一个经过字符和长度校验的中英混合昵称。"""
-        LOGGER.info("请求昵称生成模型：model=%s", self.model)
-        LOGGER.debug("昵称生成模型提示词：%s", NICKNAME_SYSTEM_PROMPT)
+        # 不同设备任务原先发送完全相同的请求，temperature 只能增加随机性，不能
+        # 防止模型高概率答案或服务端缓存导致重名。每次使用系统安全随机标识打散请求；
+        # 标识只作为创意扰动，不允许出现在最终昵称中。
+        creative_token = secrets.token_hex(8)
+        user_prompt = (
+            "我是一个影视剧推广工作者，请生成一个中文 3～5 字、英文 3～5 字的"
+            "中英文组合昵称，只返回一个。"
+            f"本次创意标识：{creative_token}。该标识仅用于改变本次选词，不得出现在昵称中。"
+        )
+        LOGGER.info(
+            "请求昵称生成模型：model=%s creative_token=%s",
+            self.model,
+            creative_token,
+        )
+        LOGGER.debug(
+            "昵称生成模型提示词：system=%s user=%s",
+            NICKNAME_SYSTEM_PROMPT,
+            user_prompt,
+        )
         try:
             completion = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": NICKNAME_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            "我是一个影视剧推广工作者，帮我想一个贴合的中英文"
-                            "组合名字，只返回一个。"
-                        ),
-                    },
+                    {"role": "user", "content": user_prompt},
                 ],
                 response_format={"type": "json_object"},
                 temperature=0.8,
