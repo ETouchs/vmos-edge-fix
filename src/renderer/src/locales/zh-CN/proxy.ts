@@ -191,6 +191,7 @@ export default {
   pluginPlaceholder: '插件名称 (如 obfs-local)',
   pluginOpts: '插件参数',
   pluginOptsPlaceholder: '插件参数',
+  pluginOptsInvalid: '插件参数必须是有效的 JSON 对象',
   address: '地址',
   addressPlaceholder: '请输入地址',
   username: '用户名',

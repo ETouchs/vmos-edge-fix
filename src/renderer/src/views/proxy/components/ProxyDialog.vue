@@ -387,6 +387,36 @@ const portValidator = (_rule: any, value: any, callback: any) => {
   }
 }
 
+const normalizeSsPluginOpts = (value: unknown) => {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
+    return undefined
+  }
+
+  let pluginOpts = value
+  if (typeof pluginOpts === 'string') {
+    try {
+      pluginOpts = JSON.parse(pluginOpts)
+    } catch {
+      throw new Error(t('proxy.pluginOptsInvalid'))
+    }
+  }
+
+  if (typeof pluginOpts !== 'object' || Array.isArray(pluginOpts)) {
+    throw new Error(t('proxy.pluginOptsInvalid'))
+  }
+
+  return pluginOpts
+}
+
+const pluginOptsValidator = (_rule: any, value: unknown, callback: (error?: Error) => void) => {
+  try {
+    normalizeSsPluginOpts(value)
+    callback()
+  } catch (error) {
+    callback(error instanceof Error ? error : new Error(t('proxy.pluginOptsInvalid')))
+  }
+}
+
 const formRules = computed(() => {
   const baseRules: any = {
     name: [{ required: true, message: t('proxy.namePlaceholder'), trigger: 'blur' }],
@@ -418,6 +448,7 @@ const formRules = computed(() => {
       { required: true, message: t('proxy.serverAddressRequired'), trigger: 'blur' }
     ]
     baseRules['ss.port'] = [{ validator: portValidator, trigger: ['blur', 'change'] }]
+    baseRules['ss.plugin-opts'] = [{ validator: pluginOptsValidator, trigger: 'blur' }]
   } else if (protocol === 'ssr') {
     // SSR 协议
     baseRules['ssr.server'] = [
@@ -545,6 +576,9 @@ const buildUpdateData = () => {
   if (!entry) return base
 
   const cfg = { ...entry.config }
+  if (protocol === 'ss') {
+    cfg['plugin-opts'] = normalizeSsPluginOpts(cfg['plugin-opts'])
+  }
 
   // 优先存原始 URI，检测时由 SDK parseUri 解析，保证解析逻辑统一
   const originalUri = parseInput.value.trim()

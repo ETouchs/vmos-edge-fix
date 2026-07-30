@@ -194,6 +194,7 @@ export default {
   pluginPlaceholder: 'Plugin name (e.g. obfs-local)',
   pluginOpts: 'Plugin Options',
   pluginOptsPlaceholder: 'Plugin options',
+  pluginOptsInvalid: 'Plugin options must be a valid JSON object',
   address: 'Address',
   addressPlaceholder: 'Please enter address',
   username: 'Username',

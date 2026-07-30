@@ -191,6 +191,7 @@ export default {
   pluginPlaceholder: '外掛名稱 (如 obfs-local)',
   pluginOpts: '外掛參數',
   pluginOptsPlaceholder: '外掛參數',
+  pluginOptsInvalid: '外掛參數必須是有效的 JSON 物件',
   address: '位址',
   addressPlaceholder: '請輸入位址',
   username: '使用者名稱',

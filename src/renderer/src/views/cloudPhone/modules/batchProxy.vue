@@ -411,6 +411,7 @@ import {
   toProxyCheckPayload,
   type ParsedProxy
 } from '../utils/proxyPayload'
+import { replaceDeviceProxy, restartAndReapplyDeviceProxy } from '../utils/proxyDeviceApi'
 
 type Mode = 'set' | 'close'
 type AssignMode = 'uniform' | 'one-to-one'
@@ -736,19 +737,33 @@ const enqueueSetProxyTasks = () => {
                 customInfoSnapshot,
                 proxySnapshot,
                 t('proxy.parseConfigFailed'),
-                restartSnapshot
+                false
               )
-            : buildProxyPayload(
-                deviceForm,
-                proxySnapshot,
-                t('proxy.parseConfigFailed'),
-                restartSnapshot
-              )
+            : buildProxyPayload(deviceForm, proxySnapshot, t('proxy.parseConfigFailed'), false)
 
-        await request.post(task.url, params, {
-          timeout: task.timeout,
-          signal: task.controller.signal
-        })
+        await replaceDeviceProxy(task.meta.device, params, task.controller.signal)
+
+        if (restartSnapshot) {
+          await restartAndReapplyDeviceProxy({
+            device: task.meta.device,
+            params,
+            signal: task.controller.signal,
+            restart: async () => {
+              const restartRes = await ipc.invoke<{
+                restartedDevices: Device[]
+                failedDevices: Device[]
+              }>(DATA_EVENTS.DEVICE_RESTARTED, [task.meta.device])
+
+              if (
+                !restartRes.success ||
+                !restartRes.data?.restartedDevices?.length ||
+                restartRes.data.failedDevices.length
+              ) {
+                throw new Error(getErrorMessage(restartRes.error) || t('cloudPhone.restartFailed'))
+              }
+            }
+          })
+        }
         if (proxyMode.value === 'select' && deviceForm.id) {
           try {
             const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {

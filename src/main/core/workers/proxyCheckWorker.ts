@@ -168,6 +168,22 @@ function getProxyConfig(proxy: WorkerMessage['data']['proxies'][number]) {
       if (config.network === 'grpc' && !config['grpc-opts'] && config.serviceName) {
         config['grpc-opts'] = { 'grpc-service-name': config.serviceName }
       }
+      // 兼容旧版本 UI 保存的 SS 配置：plugin-opts 曾被作为 JSON 字符串写入
+      if (config.type === 'ss' && typeof config['plugin-opts'] === 'string') {
+        const rawPluginOpts = config['plugin-opts'].trim()
+        if (!rawPluginOpts) {
+          delete config['plugin-opts']
+        } else {
+          try {
+            const pluginOpts = JSON.parse(rawPluginOpts)
+            if (pluginOpts && typeof pluginOpts === 'object' && !Array.isArray(pluginOpts)) {
+              config['plugin-opts'] = pluginOpts
+            }
+          } catch {
+            // 保留原值，交由 SDK 返回明确的配置错误
+          }
+        }
+      }
       return config
     } catch (e) {
       return proxy.rawLink

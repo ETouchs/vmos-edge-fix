@@ -288,11 +288,12 @@ import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { CONFIG_KEYS } from '@shared/constant'
 import { languages } from '../data/languages'
 import { parseCoordinate } from '@renderer/utils'
-import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
+import { replaceDeviceProxy, restartAndReapplyDeviceProxy } from '../utils/proxyDeviceApi'
+import { mergeProxyConfig } from '../utils/proxyPayload'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -487,28 +488,6 @@ const handleSave = () => {
           nodes: []
         }
 
-        const mergeConfig = (params: any, rawLink?: string) => {
-          if (!rawLink) return params
-          // URI 格式 (vmess://..., vless://...) 用 SDK parseUri 解析
-          if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//.test(rawLink)) {
-            try {
-              const config = parseUri(rawLink)
-              return { ...params, ...config }
-            } catch {
-              throw new Error(t('proxy.parseConfigFailed'))
-            }
-          }
-          // JSON 格式（手动编辑保存的配置）
-          try {
-            return {
-              ...params,
-              ...JSON.parse(rawLink)
-            }
-          } catch {
-            throw new Error(t('proxy.parseConfigFailed'))
-          }
-        }
-
         const proxyNameMap: Record<string, string> = {
           vmess: 'vmess',
           ss: 'shadowsocks',
@@ -530,7 +509,10 @@ const handleSave = () => {
             const name = proxyNameMap[proxyItem.protocol]
             if (name && proxyItem.rawLink) {
               config.proxyName = name
-              Object.assign(config, mergeConfig({}, proxyItem.rawLink))
+              Object.assign(
+                config,
+                mergeProxyConfig({}, proxyItem.rawLink, t('proxy.parseConfigFailed'))
+              )
             }
           }
           return config
@@ -550,23 +532,17 @@ const handleSave = () => {
             const proxyName = proxyNameMap[proxy.protocol]
             if (proxyName && proxy.rawLink) {
               params.proxyName = proxyName
-              Object.assign(params, mergeConfig({}, proxy.rawLink))
+              Object.assign(
+                params,
+                mergeProxyConfig({}, proxy.rawLink, t('proxy.parseConfigFailed'))
+              )
             }
           }
           params.nodes.push(buildProxyConfig(proxy))
         }
 
-        // 设置代理
-        await request.post(
-          buildApiUrl(
-            currentDevice.value?.host_ip || '',
-            `${API_CONFIG.PATHS.SET_PROXY}/${currentDevice.value?.db_id || ''}`
-          ),
-          params,
-          {
-            timeout: 2 * 60 * 1000
-          }
-        )
+        // CBS 的代理引擎切换和运行态更新要求先关闭旧代理，再应用完整配置。
+        await replaceDeviceProxy(currentDevice.value as Device, params)
 
         if (proxy && currentDevice.value) {
           try {
@@ -683,22 +659,31 @@ const handleSave = () => {
             cancelButtonText: t('common.cancel'),
             type: 'success'
           }).then(async () => {
-            // 重启云机
-            await ipc
-              .invoke<{
-                restartedDevices: Device[]
-                failedDevices: Device[]
-              }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(currentDevice.value)])
-              .then((res) => {
-                if (res.success) {
-                  ElMessage.success(t('common.operationSuccess'))
-                } else {
-                  ElMessage.error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
+            try {
+              await restartAndReapplyDeviceProxy({
+                device: currentDevice.value as Device,
+                params,
+                restart: async () => {
+                  const res = await ipc.invoke<{
+                    restartedDevices: Device[]
+                    failedDevices: Device[]
+                  }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(currentDevice.value)])
+
+                  if (
+                    !res.success ||
+                    !res.data?.restartedDevices?.length ||
+                    res.data.failedDevices.length
+                  ) {
+                    throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
+                  }
                 }
               })
-              .finally(() => {
-                visible.value = false
-              })
+              ElMessage.success(t('common.operationSuccess'))
+            } catch (error) {
+              ElMessage.error(getErrorMessage(error) || t('cloudPhone.restartFailed'))
+            } finally {
+              visible.value = false
+            }
           })
         } else {
           ElMessage.success(t('common.operationSuccess'))
@@ -722,14 +707,15 @@ const getCloudPhoneProxy = async () => {
     )
     const proxy = res?.data?.proxy_config || {}
     Object.assign(currentProxy.value, {
-      // @ts-ignore
       engineType: Number(res?.data?.engineType ?? 0),
       proxyType: proxy?.proxyType,
       host: proxy?.ip ?? '',
       port: proxy?.port ?? '',
       nodes: proxy?.nodes ?? []
     })
-  } catch (error) {}
+  } catch {
+    // 当前代理仅用于回显，查询失败不阻止用户重新设置。
+  }
 }
 const getProxy = async () => {
   const [proxyRes, groupRes] = await Promise.all([

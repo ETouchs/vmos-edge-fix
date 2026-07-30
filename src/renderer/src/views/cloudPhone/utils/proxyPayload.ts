@@ -40,7 +40,32 @@ const proxyNameMap: Partial<Record<Proxy['protocol'], string>> = {
   vless: 'vless'
 }
 
-const mergeConfig = (
+const normalizeProxyRuntimeConfig = (
+  config: Record<string, any>,
+  parseConfigFailedMessage: string
+) => {
+  const normalized = { ...config }
+  if (typeof normalized['plugin-opts'] !== 'string') return normalized
+
+  const rawPluginOpts = normalized['plugin-opts'].trim()
+  if (!rawPluginOpts) {
+    delete normalized['plugin-opts']
+    return normalized
+  }
+
+  try {
+    const pluginOpts = JSON.parse(rawPluginOpts)
+    if (!pluginOpts || typeof pluginOpts !== 'object' || Array.isArray(pluginOpts)) {
+      throw new Error(parseConfigFailedMessage)
+    }
+    normalized['plugin-opts'] = pluginOpts
+    return normalized
+  } catch {
+    throw new Error(parseConfigFailedMessage)
+  }
+}
+
+export const mergeProxyConfig = (
   params: Record<string, any>,
   rawLink: string | undefined,
   parseConfigFailedMessage: string
@@ -49,14 +74,20 @@ const mergeConfig = (
 
   if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//.test(rawLink)) {
     try {
-      return { ...params, ...parseUri(rawLink) }
+      return {
+        ...params,
+        ...normalizeProxyRuntimeConfig(parseUri(rawLink), parseConfigFailedMessage)
+      }
     } catch {
       throw new Error(parseConfigFailedMessage)
     }
   }
 
   try {
-    return { ...params, ...JSON.parse(rawLink) }
+    return {
+      ...params,
+      ...normalizeProxyRuntimeConfig(JSON.parse(rawLink), parseConfigFailedMessage)
+    }
   } catch {
     throw new Error(parseConfigFailedMessage)
   }
@@ -94,7 +125,7 @@ const buildProxyConfig = (
     const proxyName = proxyNameMap[proxy.protocol]
     if (proxyName && proxy.rawLink) {
       config.proxyName = proxyName
-      Object.assign(config, mergeConfig({}, proxy.rawLink, parseConfigFailedMessage))
+      Object.assign(config, mergeProxyConfig({}, proxy.rawLink, parseConfigFailedMessage))
     }
   }
 
@@ -154,7 +185,7 @@ export const buildProxyPayload = (
     const proxyName = proxyNameMap[proxy.protocol]
     if (proxyName && proxy.rawLink) {
       params.proxyName = proxyName
-      Object.assign(params, mergeConfig({}, proxy.rawLink, parseConfigFailedMessage))
+      Object.assign(params, mergeProxyConfig({}, proxy.rawLink, parseConfigFailedMessage))
     }
   }
 
@@ -215,7 +246,7 @@ export const buildCustomProxyPayload = (
     const proxyName = proxyNameMap[proxy.protocol]
     if (proxyName && proxy.rawLink) {
       params.proxyName = proxyName
-      Object.assign(params, mergeConfig({}, proxy.rawLink, parseConfigFailedMessage))
+      Object.assign(params, mergeProxyConfig({}, proxy.rawLink, parseConfigFailedMessage))
     }
   }
 
