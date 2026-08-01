@@ -38,10 +38,17 @@ export function formatHostPort(host: string, port: string | number): string {
   return `${formatHostForUrl(host)}:${port}`
 }
 
-/** IPv4 自动发现不覆盖同一主机已经登记的 IPv6 地址。 */
+/**
+ * 自动发现的 IP 不覆盖用户手工登记的 IPv6 地址或域名。
+ * 域名是动态地址的稳定入口，保留它可以让后续请求重新经过 DNS 解析。
+ */
 export function resolveDiscoveredHostAddress(existingHost: string, discoveredHost: string): string {
-  if (isIpv6Address(existingHost) && !isIpv6Address(discoveredHost)) {
-    return normalizeHostAddress(existingHost)
+  const existing = normalizeHostAddress(existingHost)
+  if (!isIpv6Address(existing) && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(existing)) {
+    return existing
+  }
+  if (isIpv6Address(existing) && !isIpv6Address(discoveredHost)) {
+    return existing
   }
   return normalizeHostAddress(discoveredHost)
 }

@@ -44,4 +44,8 @@ describe('IPv6 address formatting', () => {
     expect(resolveDiscoveredHostAddress('2409:8a20::1', '192.168.10.228')).toBe('2409:8a20::1')
     expect(resolveDiscoveredHostAddress('192.168.10.228', '192.168.10.229')).toBe('192.168.10.229')
   })
+
+  test('keeps a registered domain when discovery finds an IP', () => {
+    expect(resolveDiscoveredHostAddress('edge.example.com', '2409:8a20::1')).toBe('edge.example.com')
+  })
 })

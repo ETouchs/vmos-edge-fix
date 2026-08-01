@@ -117,24 +117,11 @@ const handleAddHost = () => {
     if (!valid || loading.value) return
     try {
       loading.value = true
-      let ipsArr = form.value.ips.split(/[,\n]/)
-      let ips: string[] = []
-      for (let ip of ipsArr) {
-        const ipOrDomain = normalizeHostAddress(ip)
-        if (!ipOrDomain) continue
-        if (ipv4Reg.test(ipOrDomain) || isIpv6Address(ipOrDomain)) {
-          ips.push(ipOrDomain)
-        } else {
-          try {
-            const res = await ipc.invoke<string>(DATA_EVENTS.RESOLVE_DOMAIN, ipOrDomain)
-            if (res.success && res.data) {
-              ips.push(res.data)
-            }
-          } catch {
-            continue
-          }
-        }
-      }
+      // 域名必须原样保存：动态 IPv6 变更后，后续请求会通过 DNS 重新解析最新地址。
+      const ips = form.value.ips
+        .split(/[,\n]/)
+        .map((ip) => normalizeHostAddress(ip))
+        .filter(Boolean)
 
       console.log(ips)
       if (!ips?.length) {
