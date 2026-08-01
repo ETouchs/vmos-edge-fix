@@ -1,0 +1,18 @@
+schema_version: 1
+id: bilibili.login
+name: B站登录滑块验证
+description: 识别 B 站登录滑块验证码并按缺口水平位移完成滑动
+version: 1.0.0
+sdk_version: 1.0.0
+config_version: 1
+
+python: ">=3.10"
+entry: bilibili/login/main.py
+config_template: bilibili/login/config.template.yaml
+request_timeout_default: 30
+
+include:
+  - bilibili/__init__.py
+  - bilibili/helper
+  - bilibili/login
+  - vmos_helper

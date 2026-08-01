@@ -244,6 +244,40 @@ class ControlApiClient:
         LOGGER.debug("调用设备坐标点击：x=%d y=%d", x, y)
         self.post("/input/click", {"x": x, "y": y})
 
+    def swipe(
+        self,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        duration: int = 300,
+    ) -> None:
+        """从起点直线滑动到终点。
+
+        使用 ``docs/api/vmos-control-api.txt`` 中的 ``POST /input/swipe``。
+        调用方必须先校验坐标来自当前截图，避免页面变化后执行过期的高风险滑动。
+        """
+        if duration <= 0:
+            raise ValueError("滑动持续时间必须大于 0")
+        LOGGER.debug(
+            "调用设备直线滑动：start=(%d,%d) end=(%d,%d) duration=%d",
+            start_x,
+            start_y,
+            end_x,
+            end_y,
+            duration,
+        )
+        self.post(
+            "/input/swipe",
+            {
+                "start_x": start_x,
+                "start_y": start_y,
+                "end_x": end_x,
+                "end_y": end_y,
+                "duration": duration,
+            },
+        )
+
     def input_text(self, text: str) -> None:
         """向当前已聚焦输入框输入文本。
 

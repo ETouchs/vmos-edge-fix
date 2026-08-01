@@ -1,0 +1,26 @@
+# 恢复 B 站当前任务栈，并等待登录验证码页面稳定。
+navigation:
+  # true：截图前仅按包名启动 B 站，保留已经打开的登录及验证码页面。
+  start_app: true
+  # 启动 B 站后等待页面稳定的秒数；0 表示立即截图，不能小于 0。
+  delay: 2
+
+# 本地滑块缺口识别质量门槛。
+captcha:
+  # 拼图内部内容与暗色缺口的最低归一化匹配分数，范围为 0～1。
+  min_confidence: 0.65
+
+# 通过 VMOS Control API 执行的直线滑动参数。
+swipe:
+  # 从滑块起点移动到计算终点的持续时间，单位为毫秒，必须大于 0。
+  duration_ms: 800
+
+# 场景执行方式。
+execution:
+  # true：只识别并记录起点、缺口、终点和刷新坐标，不向设备发送滑动。
+  dry_run: true
+
+# 日志输出。
+logging:
+  # 可选 DEBUG、INFO、WARNING、ERROR；统一写入 stdout。
+  level: "DEBUG"
