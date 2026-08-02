@@ -224,7 +224,7 @@
         <!-- 批量操作面板 -->
         <div ref="batchPanelRef" class="batch-operations-panel" :class="{ 'is-expanded': isBatchPanelExpanded }">
           <div class="batch-operations-content">
-            <template v-for="(item, index) in getBatchOperationItems(selectedRows as Device[])" :key="item.command">
+            <template v-for="(item, index) in displayedBatchOperationItems" :key="item.command">
               <el-divider v-if="item.divided && index > 0" direction="vertical" />
               <el-button text @click="handleDeviceDropdownClick(item.command, selectedRows as Device[])"
                 class="batch-operation-btn">
@@ -232,6 +232,14 @@
                 {{ item.label }}
               </el-button>
             </template>
+            <el-button v-if="hasMoreBatchOperations" text class="batch-operation-btn batch-operation-toggle-btn"
+              @click="toggleBatchOperations">
+              <el-icon>
+                <ArrowDown class="batch-operation-expand-icon" :class="{ 'is-expanded': isBatchOperationsExpanded }" />
+              </el-icon>
+              {{ isBatchOperationsExpanded ? t('cloudPhone.batchOperationCollapse') : t('cloudPhone.batchOperationMore')
+              }}
+            </el-button>
           </div>
         </div>
       </div>
@@ -265,6 +273,7 @@
     <BackupDialog ref="backupDialogRef" />
     <SetProxy ref="setProxyRef" />
     <BatchProxy ref="batchProxyRef" />
+    <BatchProxyCheck ref="batchProxyCheckRef" />
     <SetTimeZoneLanguage ref="setTimeZoneLanguageRef" />
     <ExecCommand ref="execCommandRef" />
     <BatchExecuteScript ref="batchExecuteScriptRef" />
@@ -327,6 +336,7 @@ import CreateCloud from './components/CreateCloud.vue'
 import BatchInstall from './modules/batchInstall.vue'
 import SetProxy from './modules/setProxy.vue'
 import BatchProxy from './modules/batchProxy.vue'
+import BatchProxyCheck from './modules/batchProxyCheck.vue'
 import { copyToClipboard } from '@renderer/utils/index'
 import { ipc } from '@renderer/core/ipc'
 import { DATA_EVENTS } from '@shared/ipc/data.types'
@@ -372,6 +382,7 @@ const deviceInfoRef = ref<InstanceType<typeof DeviceInfo>>()
 const backupDialogRef = ref<InstanceType<typeof BackupDialog>>()
 const setProxyRef = ref<InstanceType<typeof SetProxy>>()
 const batchProxyRef = ref<InstanceType<typeof BatchProxy>>()
+const batchProxyCheckRef = ref<InstanceType<typeof BatchProxyCheck>>()
 const modifyPositionRef = ref<InstanceType<typeof ModifyPosition>>()
 const setTimeZoneLanguageRef = ref<InstanceType<typeof SetTimeZoneLanguage>>()
 const modifySystemPropertiesRef = ref<InstanceType<typeof ModifySystemProperties>>()
@@ -420,7 +431,8 @@ const DeviceTypeMap = computed(() => {
   }
 })
 const treeHeight = ref(500)
-const isBatchPanelExpanded = ref(false)
+const isBatchPanelExpanded = ref(true)
+const isBatchOperationsExpanded = ref(false)
 const batchPanelHeight = ref(0)
 
 // ==========================================
@@ -509,6 +521,7 @@ const {
     deviceCloneRef,
     setProxyRef,
     batchProxyRef,
+    batchProxyCheckRef,
     setTimeZoneLanguageRef,
     modifySystemPropertiesRef,
     execCommandRef,
@@ -519,6 +532,33 @@ const {
     copyInfoRef
   }
 )
+
+const defaultBatchOperationCommands = [
+  'batch-set-proxy',
+  'batch-close-proxy',
+  'batch-proxy-check',
+  'batch-install',
+  'batch-upload',
+  'copy-info',
+  'shutdown',
+  'delete'
+]
+const defaultBatchOperationCommandSet = new Set(defaultBatchOperationCommands)
+
+const displayedBatchOperationItems = computed(() => {
+  const items = getBatchOperationItems(selectedRows.value)
+  return isBatchOperationsExpanded.value
+    ? items
+    : defaultBatchOperationCommands.flatMap((command) =>
+        items.filter((item) => item.command === command)
+      )
+})
+
+const hasMoreBatchOperations = computed(() => {
+  return getBatchOperationItems(selectedRows.value).some(
+    (item) => !defaultBatchOperationCommandSet.has(item.command)
+  )
+})
 
 const { isGroupControl } = useGroupControl(selectedRows)
 
@@ -647,6 +687,10 @@ const handleGridCommand = (command: string, device: Device) => {
 
 const toggleBatchPanel = () => {
   isBatchPanelExpanded.value = !isBatchPanelExpanded.value
+}
+
+const toggleBatchOperations = () => {
+  isBatchOperationsExpanded.value = !isBatchOperationsExpanded.value
 }
 
 const handleViewModeCommand = (command: string) => {
@@ -1297,6 +1341,14 @@ const columns = computed(() => [
 
 .batch-operation-btn:hover {
   color: var(--el-color-primary);
+}
+
+.batch-operation-expand-icon {
+  transition: transform 0.3s ease;
+}
+
+.batch-operation-expand-icon.is-expanded {
+  transform: rotate(180deg);
 }
 
 .page-content {

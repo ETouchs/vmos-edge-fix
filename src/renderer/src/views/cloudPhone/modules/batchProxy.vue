@@ -46,7 +46,7 @@
                       : 'info'
                 "
               >
-                {{ getStatusText(task.status) }}
+                {{ getStatusText(task) }}
               </el-tag>
             </template>
             <pre v-if="task.error" class="result-message error-message">{{
@@ -388,13 +388,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, QuestionFilled } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { ipc } from '@renderer/core/ipc'
-import { RequestQueue, type RequestStatus, type RequestTask } from '@renderer/utils/requestQueue'
+import { RequestQueue, type RequestTask } from '@renderer/utils/requestQueue'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { request, buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
@@ -411,11 +411,17 @@ import {
   toProxyCheckPayload,
   type ParsedProxy
 } from '../utils/proxyPayload'
-import { replaceDeviceProxy, restartAndReapplyDeviceProxy } from '../utils/proxyDeviceApi'
+import {
+  replaceDeviceProxy,
+  restartAndReapplyDeviceProxy,
+  type ProxyOperationPhase
+} from '../utils/proxyDeviceApi'
+import { checkGoogleConnectivity } from '../utils/googleConnectivity'
 
 type Mode = 'set' | 'close'
 type AssignMode = 'uniform' | 'one-to-one'
 type ProxyMode = 'select' | 'custom'
+type BatchProxyPhase = ProxyOperationPhase | 'checking_google'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -499,10 +505,34 @@ queue.on('finish', () => {
   isProcessing.value = false
 })
 
-const getStatusText = (status: RequestStatus) => {
-  if (status === 'success') return t('cloudPhone.executeSuccess')
-  if (status === 'error' || status === 'cancelled') return t('cloudPhone.executeFailed')
-  if (status === 'processing') return t('cloudPhone.executing')
+const phaseLabelKeys: Record<BatchProxyPhase, string> = {
+  closing_proxy: 'cloudPhone.batchProxyPhaseClosing',
+  setting_proxy: 'cloudPhone.batchProxyPhaseSetting',
+  restarting: 'cloudPhone.batchProxyPhaseRestarting',
+  waiting_device: 'cloudPhone.batchProxyPhaseWaitingDevice',
+  waiting_rom: 'cloudPhone.batchProxyPhaseWaitingRom',
+  waiting_service: 'cloudPhone.batchProxyPhaseWaitingService',
+  checking_google: 'cloudPhone.batchProxyPhaseCheckingGoogle'
+}
+
+const updateTaskPhase = (
+  task: RequestTask,
+  phase: BatchProxyPhase,
+  phaseMessage?: string
+) => {
+  task.phase = phase
+  task.phaseMessage = phaseMessage
+  taskList.value = [...queue.getTasks()]
+}
+
+const getStatusText = (task: RequestTask) => {
+  if (task.status === 'success') return t('cloudPhone.batchProxyPhaseSuccess')
+  if (task.status === 'error' || task.status === 'cancelled')
+    return t('cloudPhone.executeFailed')
+  if (task.status === 'processing' && task.phase && task.phase in phaseLabelKeys) {
+    return t(phaseLabelKeys[task.phase as BatchProxyPhase])
+  }
+  if (task.status === 'processing') return t('cloudPhone.executing')
   return t('cloudPhone.waiting')
 }
 
@@ -610,22 +640,22 @@ const buildCheckPayload = () => {
 }
 
 const updateProxyExitInfo = async (proxy: Proxy, data: any) => {
+  const rawProxy = toRaw(proxy)
   const updates = {
-    ...proxy,
-    ip: data?.ip || proxy.ip,
-    country: data?.country || proxy.country,
-    timezone: data?.timezone || proxy.timezone,
-    loc: data?.loc || proxy.loc,
+    ip: data?.ip || rawProxy.ip,
+    country: data?.country || rawProxy.country,
+    timezone: data?.timezone || rawProxy.timezone,
+    loc: data?.loc || rawProxy.loc,
     lastCheckStatus: 'success' as const
   }
   const res: any = await ipc.invoke(PROXY_EVENTS.UPDATE_PROXY, {
-    id: proxy.id,
+    id: rawProxy.id,
     isCheck: false,
     updates
   })
   if (res.success) {
     proxyList.value = proxyList.value.map((item) =>
-      item.id === proxy.id ? { ...item, ...updates } : item
+      item.id === rawProxy.id ? { ...item, ...updates } : item
     )
   }
 }
@@ -741,18 +771,24 @@ const enqueueSetProxyTasks = () => {
               )
             : buildProxyPayload(deviceForm, proxySnapshot, t('proxy.parseConfigFailed'), false)
 
-        await replaceDeviceProxy(task.meta.device, params, task.controller.signal)
+        await replaceDeviceProxy(
+          task.meta.device,
+          params,
+          task.controller.signal,
+          (phase) => updateTaskPhase(task, phase)
+        )
 
         if (restartSnapshot) {
           await restartAndReapplyDeviceProxy({
             device: task.meta.device,
             params,
             signal: task.controller.signal,
+            onPhase: (phase) => updateTaskPhase(task, phase),
             restart: async () => {
               const restartRes = await ipc.invoke<{
                 restartedDevices: Device[]
                 failedDevices: Device[]
-              }>(DATA_EVENTS.DEVICE_RESTARTED, [task.meta.device])
+              }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(task.meta.device)])
 
               if (
                 !restartRes.success ||
@@ -764,11 +800,17 @@ const enqueueSetProxyTasks = () => {
             }
           })
         }
+
+        updateTaskPhase(task, 'checking_google')
+        const googleResult = await checkGoogleConnectivity(
+          task.meta.device,
+          task.controller.signal
+        )
         if (proxyMode.value === 'select' && deviceForm.id) {
           try {
             const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
               proxyId: deviceForm.id,
-              device: task.meta.device
+              device: toRaw(task.meta.device)
             })
             if (!bindingRes.success)
               console.warn('[BatchProxy] Failed to record proxy binding', bindingRes.error)
@@ -778,11 +820,19 @@ const enqueueSetProxyTasks = () => {
         } else if (proxyMode.value === 'custom' && customProxyIdPromise) {
           void customProxyIdPromise.then((proxyId) => {
             if (proxyId) {
-              void ipc.invoke(PROXY_EVENTS.BIND_DEVICE, { proxyId, device: task.meta.device })
+              void ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
+                proxyId,
+                device: toRaw(task.meta.device)
+              })
             }
           })
         }
-        return { message: t('cloudPhone.proxySetSuccess') }
+        return {
+          message: googleResult.connected
+            ? `${t('cloudPhone.proxySetSuccess')}；${t('cloudPhone.googleConnectivitySuccess')}`
+            : `${t('cloudPhone.proxySetSuccess')}；${t('cloudPhone.googleConnectivityFailed')}${googleResult.error ? `：${googleResult.error}` : ''}`,
+          googleConnectivity: googleResult.connected
+        }
       }
     })
   })
@@ -798,10 +848,11 @@ const enqueueCloseProxyTasks = () => {
       method: 'GET',
       meta: { device },
       executor: async (task) => {
+        updateTaskPhase(task, 'closing_proxy')
         await request.get(task.url, undefined, { signal: task.controller.signal })
         try {
           const unbindRes = await ipc.invoke(PROXY_EVENTS.UNBIND_DEVICE, {
-            device: task.meta.device,
+            device: toRaw(task.meta.device),
             status: 'closed'
           })
           if (!unbindRes.success)

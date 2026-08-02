@@ -32,6 +32,8 @@ export const API_CONFIG = {
     START_DEVICE_BATCH: '/container_api/v1/run',
     // 获取实例截图
     GET_SCREENSHOT: '/container_api/v1/screenshots',
+    // 获取实例 ROM 就绪状态
+    GET_ROM_STATUS: '/container_api/v1/rom_status',
     // CBS版本更新
     UPDATE_CBS: '/v1/update_cbs',
     // 内核版本更新

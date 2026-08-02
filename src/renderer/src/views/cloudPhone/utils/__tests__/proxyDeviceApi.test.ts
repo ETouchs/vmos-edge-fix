@@ -10,7 +10,9 @@ vi.mock('@shared/api', () => ({
   API_CONFIG: {
     PATHS: {
       CLOSE_PROXY: '/android_api/v1/proxy_stop',
-      SET_PROXY: '/android_api/v1/proxy_set'
+      SET_PROXY: '/android_api/v1/proxy_set',
+      GET_DB: '/container_api/v1/get_db',
+      GET_ROM_STATUS: '/container_api/v1/rom_status'
     }
   },
   buildApiUrl: (host: string, path: string) => `http://${host}:18182${path}`,
@@ -53,11 +55,19 @@ describe('proxyDeviceApi', () => {
 
   test('clears the runtime before restart and reapplies the full config afterwards', async () => {
     const events: string[] = []
-    apiMocks.get.mockImplementation(async () => {
+    apiMocks.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/container_api/v1/rom_status/EDGE001')) {
+        events.push('rom')
+        return { code: 200 }
+      }
       events.push('stop')
       return { code: 200 }
     })
-    apiMocks.post.mockImplementation(async () => {
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/container_api/v1/get_db')) {
+        events.push('poll')
+        return { data: { list: [{ db_id: device.db_id, state: 'running' }] } }
+      }
       events.push('set')
       return { code: 200 }
     })
@@ -70,7 +80,31 @@ describe('proxyDeviceApi', () => {
       }
     })
 
-    expect(events).toEqual(['stop', 'restart', 'stop', 'set'])
+    expect(events).toEqual(['stop', 'restart', 'poll', 'rom', 'stop', 'set'])
+  })
+
+  test('retries stop and set while the container IPv4 is not ready', async () => {
+    apiMocks.get
+      .mockRejectedValueOnce({ msg: 'container not ready: no IPv4 found for container: EDGE001' })
+      .mockResolvedValueOnce({ code: 200 })
+
+    await replaceDeviceProxy(device, { engineType: 1 })
+
+    expect(apiMocks.get).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+  })
+
+  test('retries when the Android proxy service has not started listening yet', async () => {
+    apiMocks.post
+      .mockRejectedValueOnce({
+        msg: '请求容器失败: Post "http://172.17.0.6:18183/api/setProxy": dial tcp 172.17.0.6:18183: connect: connection refused'
+      })
+      .mockResolvedValueOnce({ code: 200 })
+
+    await replaceDeviceProxy(device, { engineType: 1 })
+
+    expect(apiMocks.get).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post).toHaveBeenCalledTimes(2)
   })
 
   test('does not set the proxy when cleanup fails', async () => {

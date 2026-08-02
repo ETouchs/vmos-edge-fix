@@ -20,6 +20,10 @@ export interface RequestTaskOptions {
   timeout?: number
   /** 自定义执行器；用于一个队列任务内包含参数构造或多步业务调用 */
   executor?: (task: RequestTask) => Promise<any>
+  /** 业务层阶段，用于展示多步骤任务的当前进度 */
+  phase?: string
+  /** 业务层阶段的补充说明 */
+  phaseMessage?: string
 }
 
 export type RequestStatus = 'waiting' | 'processing' | 'success' | 'error' | 'cancelled'

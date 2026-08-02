@@ -4,7 +4,7 @@ import { formatHostForUrl } from '@shared/api/address'
 const DEVICE_SERVICE_PORT = 18185
 const CONTROL_SERVICE_PORT = 18182
 
-export type DeviceApiNamespace = 'ai' | 'ai_agent' | 'accessibility'
+export type DeviceApiNamespace = 'ai' | 'ai_agent' | 'accessibility' | 'system'
 
 export interface DeviceApiTarget {
   cacheKey: string
@@ -68,6 +68,8 @@ function getNamespaceSegment(namespace: DeviceApiNamespace): string {
       return 'ai_agent'
     case 'accessibility':
       return 'accessibility'
+    case 'system':
+      return 'system'
   }
 }
 
@@ -112,11 +114,16 @@ export function isLikelyRouteError(error: unknown): boolean {
   )
 }
 
-async function postJson<T = unknown>(url: string, body: Record<string, unknown> = {}): Promise<T> {
+async function postJson<T = unknown>(
+  url: string,
+  body: Record<string, unknown> = {},
+  signal?: AbortSignal
+): Promise<T> {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal
   })
 
   const contentType = response.headers.get('content-type') || ''
@@ -150,7 +157,8 @@ export async function postDeviceModuleJson<T = unknown>(
   targetInput: DeviceApiTargetInput,
   namespace: DeviceApiNamespace,
   path: string,
-  body: Record<string, unknown> = {}
+  body: Record<string, unknown> = {},
+  options: { signal?: AbortSignal } = {}
 ): Promise<T> {
   const target = normalizeTarget(targetInput)
   if (!target) {
@@ -162,7 +170,7 @@ export async function postDeviceModuleJson<T = unknown>(
 
   if (cachedBase) {
     try {
-      return await postJson<T>(joinUrl(cachedBase, path), body)
+      return await postJson<T>(joinUrl(cachedBase, path), body, options.signal)
     } catch (error) {
       if (!isLikelyRouteError(error)) throw error
       resolvedBaseCache.delete(cacheKey)
@@ -174,7 +182,7 @@ export async function postDeviceModuleJson<T = unknown>(
 
   for (const base of bases) {
     try {
-      const data = await postJson<T>(joinUrl(base, path), body)
+      const data = await postJson<T>(joinUrl(base, path), body, options.signal)
       resolvedBaseCache.set(cacheKey, base)
       return data
     } catch (error) {
