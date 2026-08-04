@@ -266,7 +266,7 @@
             :loading="loading"
             @click="handleSave"
             :disabled="loading || checking"
-            >{{ t('common.confirm') }}</el-button
+            >{{ confirmButtonText }}</el-button
           >
         </div>
       </div>
@@ -292,7 +292,11 @@ import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
-import { replaceDeviceProxy, restartAndReapplyDeviceProxy } from '../utils/proxyDeviceApi'
+import {
+  replaceDeviceProxy,
+  restartAndReapplyDeviceProxy,
+  type ProxyOperationPhase
+} from '../utils/proxyDeviceApi'
 import { mergeProxyConfig } from '../utils/proxyPayload'
 
 const { t } = useI18n()
@@ -323,7 +327,23 @@ const proxyGroups = ref<Group[]>([])
 const formRef = ref<InstanceType<typeof ElForm>>()
 const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const checking = ref(false)
+type SetProxyOperationPhase = ProxyOperationPhase | 'applying_device_profile'
+const operationPhase = ref<SetProxyOperationPhase | null>(null)
 const checkStrategy = ref<string>('default')
+const operationPhaseLabelKeys: Record<SetProxyOperationPhase, string> = {
+  closing_proxy: 'cloudPhone.batchProxyPhaseClosing',
+  setting_proxy: 'cloudPhone.batchProxyPhaseSetting',
+  restarting: 'cloudPhone.batchProxyPhaseRestarting',
+  waiting_device: 'cloudPhone.batchProxyPhaseWaitingDevice',
+  waiting_rom: 'cloudPhone.batchProxyPhaseWaitingRom',
+  waiting_service: 'cloudPhone.batchProxyPhaseWaitingService',
+  applying_device_profile: 'cloudPhone.proxyPhaseApplyingDeviceProfile'
+}
+const confirmButtonText = computed(() =>
+  loading.value && operationPhase.value
+    ? t(operationPhaseLabelKeys[operationPhase.value])
+    : t('common.confirm')
+)
 // 所有协议都支持检测
 const checkVisible = computed(() => {
   const proxy = proxyList.value.find((item) => item.id === proxyForm.value.id)
@@ -352,6 +372,7 @@ const rules = computed(() => ({
 const handleClose = () => {
   formRef.value?.resetFields()
   testResult.value = null
+  operationPhase.value = null
   currentDevice.value = null
   visible.value = false
 }
@@ -542,7 +563,12 @@ const handleSave = () => {
         }
 
         // CBS 的代理引擎切换和运行态更新要求先关闭旧代理，再应用完整配置。
-        await replaceDeviceProxy(currentDevice.value as Device, params)
+        await replaceDeviceProxy(
+          currentDevice.value as Device,
+          params,
+          undefined,
+          (phase) => (operationPhase.value = phase)
+        )
 
         if (proxy && currentDevice.value) {
           try {
@@ -560,6 +586,7 @@ const handleSave = () => {
         let isCountryChanged = false
 
         if (checkVisible.value && proxyForm.value.ipSimulatorDisabled) {
+          operationPhase.value = 'applying_device_profile'
           // 查询当前实例国家、语言、时区
           const countryLanguageTimezoneRes = await request.get(
             buildApiUrl(
@@ -654,37 +681,42 @@ const handleSave = () => {
         }
 
         if (isCountryChanged) {
-          ElMessageBox.confirm(t('cloudPhone.countryChangedRestartConfirm'), t('common.tips'), {
-            confirmButtonText: t('common.confirm'),
-            cancelButtonText: t('common.cancel'),
-            type: 'success'
-          }).then(async () => {
-            try {
-              await restartAndReapplyDeviceProxy({
-                device: currentDevice.value as Device,
-                params,
-                restart: async () => {
-                  const res = await ipc.invoke<{
-                    restartedDevices: Device[]
-                    failedDevices: Device[]
-                  }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(currentDevice.value)])
+          try {
+            await ElMessageBox.confirm(
+              t('cloudPhone.countryChangedRestartConfirm'),
+              t('common.tips'),
+              {
+                confirmButtonText: t('common.confirm'),
+                cancelButtonText: t('common.cancel'),
+                type: 'success'
+              }
+            )
+          } catch {
+            visible.value = false
+            return
+          }
 
-                  if (
-                    !res.success ||
-                    !res.data?.restartedDevices?.length ||
-                    res.data.failedDevices.length
-                  ) {
-                    throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
-                  }
-                }
-              })
-              ElMessage.success(t('common.operationSuccess'))
-            } catch (error) {
-              ElMessage.error(getErrorMessage(error) || t('cloudPhone.restartFailed'))
-            } finally {
-              visible.value = false
+          await restartAndReapplyDeviceProxy({
+            device: currentDevice.value as Device,
+            params,
+            onPhase: (phase) => (operationPhase.value = phase),
+            restart: async () => {
+              const res = await ipc.invoke<{
+                restartedDevices: Device[]
+                failedDevices: Device[]
+              }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(currentDevice.value)])
+
+              if (
+                !res.success ||
+                !res.data?.restartedDevices?.length ||
+                res.data.failedDevices.length
+              ) {
+                throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
+              }
             }
           })
+          ElMessage.success(t('common.operationSuccess'))
+          visible.value = false
         } else {
           ElMessage.success(t('common.operationSuccess'))
           visible.value = false
@@ -693,6 +725,7 @@ const handleSave = () => {
         ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
       } finally {
         loading.value = false
+        operationPhase.value = null
       }
     }
   })

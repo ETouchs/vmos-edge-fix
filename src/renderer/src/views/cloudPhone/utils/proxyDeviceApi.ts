@@ -15,6 +15,40 @@ export interface DeviceProxySnapshot {
   engineType?: number
 }
 
+type ProxyOperationLogLevel = 'info' | 'warn' | 'error'
+
+/**
+ * Keep diagnostics intentionally limited to operation metadata. In particular, do not pass
+ * request URLs, request bodies, or the original error object to the console because those may
+ * contain device or proxy credentials.
+ */
+const logProxyOperation = (
+  level: ProxyOperationLogLevel,
+  event: string,
+  details: Record<string, unknown> = {}
+) => {
+  const log = level === 'error' ? console.error : level === 'warn' ? console.warn : console.info
+  log(`[ProxyDeviceApi] ${event}`, details)
+}
+
+const getErrorKind = (error: unknown) => {
+  if (isContainerNotReadyError(error)) return 'container_not_ready'
+  if (error instanceof Error) return error.name
+
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code
+    if (code !== undefined && code !== null) return `code_${String(code)}`
+  }
+
+  return typeof error
+}
+
+const durationSince = (startedAt: number) => Math.max(0, Date.now() - startedAt)
+
+const getDeviceLogContext = (device: Device) => ({
+  deviceId: device.db_id || device.id || 'unknown'
+})
+
 const getProxyApiUrl = (device: Device, path: string) =>
   buildApiUrl(device.host_ip || '', `${path}/${device.db_id || ''}`)
 
@@ -50,31 +84,57 @@ export const waitForDeviceRunning = async (
 
   if (!hostIp || !dbId) throw new Error('Device host and id are required')
 
+  const startedAt = Date.now()
+  let pollCount = 0
   const deadline = Date.now() + timeoutMs
   let lastState: string | undefined
 
-  while (Date.now() <= deadline) {
-    const response = await request.post<any>(
-      buildApiUrl(hostIp, API_CONFIG.PATHS.GET_DB),
-      undefined,
-      { signal, timeout: 20 * 1000 }
+  logProxyOperation('info', 'wait_device_running_started', {
+    ...getDeviceLogContext(device),
+    timeoutMs,
+    pollIntervalMs
+  })
+
+  try {
+    while (Date.now() <= deadline) {
+      pollCount += 1
+      const response = await request.post<any>(
+        buildApiUrl(hostIp, API_CONFIG.PATHS.GET_DB),
+        undefined,
+        { signal, timeout: 20 * 1000 }
+      )
+      const devices = response?.data?.list || response?.list
+      const currentDevice = Array.isArray(devices)
+        ? devices.find((item: Device) => item?.db_id === dbId)
+        : undefined
+
+      lastState = currentDevice?.state
+      if (lastState === 'running') {
+        logProxyOperation('info', 'wait_device_running_succeeded', {
+          ...getDeviceLogContext(device),
+          durationMs: durationSince(startedAt),
+          pollCount
+        })
+        return currentDevice
+      }
+
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await wait(Math.min(pollIntervalMs, remaining), signal)
+    }
+
+    throw new Error(
+      `Instance ${dbId} did not return to running state after restart${lastState ? ` (state: ${lastState})` : ''}`
     )
-    const devices = response?.data?.list || response?.list
-    const currentDevice = Array.isArray(devices)
-      ? devices.find((item: Device) => item?.db_id === dbId)
-      : undefined
-
-    lastState = currentDevice?.state
-    if (lastState === 'running') return currentDevice
-
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) break
-    await wait(Math.min(pollIntervalMs, remaining), signal)
+  } catch (error) {
+    logProxyOperation('error', 'wait_device_running_failed', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt),
+      pollCount,
+      errorKind: getErrorKind(error)
+    })
+    throw error
   }
-
-  throw new Error(
-    `Instance ${dbId} did not return to running state after restart${lastState ? ` (state: ${lastState})` : ''}`
-  )
 }
 
 export const waitForRomReady = async (
@@ -89,32 +149,58 @@ export const waitForRomReady = async (
 
   if (!hostIp || !dbId) throw new Error('Device host and id are required')
 
+  const startedAt = Date.now()
+  let pollCount = 0
   const deadline = Date.now() + timeoutMs
   let lastCode: number | undefined
 
-  while (Date.now() <= deadline) {
-    try {
-      const response = await request.get<any>(
-        buildApiUrl(hostIp, `${API_CONFIG.PATHS.GET_ROM_STATUS}/${dbId}`),
-        undefined,
-        { signal, timeout: 20 * 1000 }
-      )
-      lastCode = Number(response?.code)
-      if (lastCode === 200) return response
-    } catch (error) {
-      const errorCode = Number((error as { code?: unknown })?.code)
-      if (errorCode !== 0 && errorCode !== 1) throw error
-      lastCode = errorCode
+  logProxyOperation('info', 'wait_rom_ready_started', {
+    ...getDeviceLogContext(device),
+    timeoutMs,
+    pollIntervalMs
+  })
+
+  try {
+    while (Date.now() <= deadline) {
+      pollCount += 1
+      try {
+        const response = await request.get<any>(
+          buildApiUrl(hostIp, `${API_CONFIG.PATHS.GET_ROM_STATUS}/${dbId}`),
+          undefined,
+          { signal, timeout: 20 * 1000 }
+        )
+        lastCode = Number(response?.code)
+        if (lastCode === 200) {
+          logProxyOperation('info', 'wait_rom_ready_succeeded', {
+            ...getDeviceLogContext(device),
+            durationMs: durationSince(startedAt),
+            pollCount
+          })
+          return response
+        }
+      } catch (error) {
+        const errorCode = Number((error as { code?: unknown })?.code)
+        if (errorCode !== 0 && errorCode !== 1) throw error
+        lastCode = errorCode
+      }
+
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await wait(Math.min(pollIntervalMs, remaining), signal)
     }
 
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) break
-    await wait(Math.min(pollIntervalMs, remaining), signal)
+    throw new Error(
+      `Instance ${dbId} ROM did not become ready after restart${lastCode !== undefined ? ` (code: ${lastCode})` : ''}`
+    )
+  } catch (error) {
+    logProxyOperation('error', 'wait_rom_ready_failed', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt),
+      pollCount,
+      errorKind: getErrorKind(error)
+    })
+    throw error
   }
-
-  throw new Error(
-    `Instance ${dbId} ROM did not become ready after restart${lastCode !== undefined ? ` (code: ${lastCode})` : ''}`
-  )
 }
 
 const isContainerNotReadyError = (error: unknown) => {
@@ -137,14 +223,64 @@ const isContainerNotReadyError = (error: unknown) => {
   )
 }
 
-export const stopDeviceProxy = (device: Device, signal?: AbortSignal) =>
-  request.get(getProxyApiUrl(device, API_CONFIG.PATHS.CLOSE_PROXY), undefined, { signal })
+export const stopDeviceProxy = async (device: Device, signal?: AbortSignal) => {
+  const startedAt = Date.now()
+  logProxyOperation('info', 'proxy_stop_started', getDeviceLogContext(device))
 
-export const setDeviceProxy = (device: Device, params: Record<string, any>, signal?: AbortSignal) =>
-  request.post(getProxyApiUrl(device, API_CONFIG.PATHS.SET_PROXY), params, {
-    timeout: 2 * 60 * 1000,
-    signal
-  })
+  try {
+    const response = await request.get(
+      getProxyApiUrl(device, API_CONFIG.PATHS.CLOSE_PROXY),
+      undefined,
+      {
+        signal
+      }
+    )
+    logProxyOperation('info', 'proxy_stop_succeeded', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt)
+    })
+    return response
+  } catch (error) {
+    logProxyOperation('error', 'proxy_stop_failed', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt),
+      errorKind: getErrorKind(error)
+    })
+    throw error
+  }
+}
+
+export const setDeviceProxy = async (
+  device: Device,
+  params: Record<string, any>,
+  signal?: AbortSignal
+) => {
+  const startedAt = Date.now()
+  logProxyOperation('info', 'proxy_set_started', getDeviceLogContext(device))
+
+  try {
+    const response = await request.post(
+      getProxyApiUrl(device, API_CONFIG.PATHS.SET_PROXY),
+      params,
+      {
+        timeout: 2 * 60 * 1000,
+        signal
+      }
+    )
+    logProxyOperation('info', 'proxy_set_succeeded', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt)
+    })
+    return response
+  } catch (error) {
+    logProxyOperation('error', 'proxy_set_failed', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt),
+      errorKind: getErrorKind(error)
+    })
+    throw error
+  }
+}
 
 const isEnabledValue = (value: unknown) =>
   value === true || value === 'true' || value === 1 || value === '1'
@@ -183,27 +319,59 @@ export const replaceDeviceProxy = async (
   signal?: AbortSignal,
   onPhase?: (phase: ProxyOperationPhase) => void
 ) => {
+  const startedAt = Date.now()
   const deadline = Date.now() + 120 * 1000
   let lastError: unknown
+  let attempt = 0
+
+  logProxyOperation('info', 'proxy_replace_started', getDeviceLogContext(device))
 
   while (Date.now() <= deadline) {
+    attempt += 1
     try {
       onPhase?.('closing_proxy')
       await stopDeviceProxy(device, signal)
       onPhase?.('setting_proxy')
-      return await setDeviceProxy(device, params, signal)
+      const response = await setDeviceProxy(device, params, signal)
+      logProxyOperation('info', 'proxy_replace_succeeded', {
+        ...getDeviceLogContext(device),
+        durationMs: durationSince(startedAt),
+        attempt
+      })
+      return response
     } catch (error) {
-      if (!isContainerNotReadyError(error)) throw error
+      if (!isContainerNotReadyError(error)) {
+        logProxyOperation('error', 'proxy_replace_failed', {
+          ...getDeviceLogContext(device),
+          durationMs: durationSince(startedAt),
+          attempt,
+          errorKind: getErrorKind(error)
+        })
+        throw error
+      }
       lastError = error
       onPhase?.('waiting_service')
 
       const remaining = deadline - Date.now()
       if (remaining <= 0) break
+      logProxyOperation('warn', 'proxy_replace_retrying', {
+        ...getDeviceLogContext(device),
+        attempt,
+        waitMs: Math.min(1500, remaining),
+        errorKind: 'container_not_ready'
+      })
       await wait(Math.min(1500, remaining), signal)
     }
   }
 
-  throw lastError || new Error('Container did not become ready before setting proxy')
+  const error = lastError || new Error('Container did not become ready before setting proxy')
+  logProxyOperation('error', 'proxy_replace_failed', {
+    ...getDeviceLogContext(device),
+    durationMs: durationSince(startedAt),
+    attempt,
+    errorKind: getErrorKind(error)
+  })
+  throw error
 }
 
 /**
@@ -223,13 +391,47 @@ export const restartAndReapplyDeviceProxy = async ({
   signal?: AbortSignal
   onPhase?: (phase: ProxyOperationPhase) => void
 }) => {
-  onPhase?.('closing_proxy')
-  await stopDeviceProxy(device, signal)
-  onPhase?.('restarting')
-  await restart()
-  onPhase?.('waiting_device')
-  await waitForDeviceRunning(device, signal)
-  onPhase?.('waiting_rom')
-  await waitForRomReady(device, signal)
-  return replaceDeviceProxy(device, params, signal, onPhase)
+  const startedAt = Date.now()
+  logProxyOperation('info', 'proxy_restart_reapply_started', getDeviceLogContext(device))
+
+  try {
+    onPhase?.('closing_proxy')
+    await stopDeviceProxy(device, signal)
+    onPhase?.('restarting')
+
+    const restartStartedAt = Date.now()
+    logProxyOperation('info', 'device_reboot_callback_started', getDeviceLogContext(device))
+    try {
+      await restart()
+      logProxyOperation('info', 'device_reboot_callback_succeeded', {
+        ...getDeviceLogContext(device),
+        durationMs: durationSince(restartStartedAt)
+      })
+    } catch (error) {
+      logProxyOperation('error', 'device_reboot_callback_failed', {
+        ...getDeviceLogContext(device),
+        durationMs: durationSince(restartStartedAt),
+        errorKind: getErrorKind(error)
+      })
+      throw error
+    }
+
+    onPhase?.('waiting_device')
+    await waitForDeviceRunning(device, signal)
+    onPhase?.('waiting_rom')
+    await waitForRomReady(device, signal)
+    const response = await replaceDeviceProxy(device, params, signal, onPhase)
+    logProxyOperation('info', 'proxy_restart_reapply_succeeded', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt)
+    })
+    return response
+  } catch (error) {
+    logProxyOperation('error', 'proxy_restart_reapply_failed', {
+      ...getDeviceLogContext(device),
+      durationMs: durationSince(startedAt),
+      errorKind: getErrorKind(error)
+    })
+    throw error
+  }
 }

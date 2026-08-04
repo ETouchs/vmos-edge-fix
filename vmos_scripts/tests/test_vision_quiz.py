@@ -72,7 +72,7 @@ class FakeAnswerModel:
 
     def generate_nickname(self) -> str:
         self.nickname_calls += 1
-        return "光影剧Lens"
+        return "光影剧Lens1"
 
 
 class FakeDevice:
@@ -255,18 +255,18 @@ class PageAndCaptchaTest(unittest.TestCase):
 
     def test_generated_nickname_contract(self) -> None:
         self.assertEqual(
-            parse_generated_nickname('{"nickname":"光影剧场Lens"}'),
-            "光影剧场Lens",
+            parse_generated_nickname('{"nickname":"光影剧场Lens1"}'),
+            "光影剧场Lens1",
         )
         for content in (
             '{"nickname":"影视 推荐"}',
-            '{"nickname":"光影剧Lens","reason":"多余字段"}',
+            '{"nickname":"光影剧Lens1","reason":"多余字段"}',
             '{"nickname":"影视推荐官"}',
-            '{"nickname":"Movie"}',
-            '{"nickname":"剧Box"}',
-            '{"nickname":"光影剧场MovieX"}',
-            '{"nickname":"光影剧M"}',
-            '{"nickname":"光影剧Lens1"}',
+            '{"nickname":"Movie123"}',
+            '{"nickname":"光影剧场1"}',
+            '{"nickname":"光影剧M1"}',
+            '{"nickname":"光影剧Lens"}',
+            '{"nickname":"光影剧Lens!"}',
             "光影推荐官",
         ):
             with self.subTest(content=content):
@@ -282,7 +282,7 @@ class PageAndCaptchaTest(unittest.TestCase):
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content='{"nickname":"光影剧Lens"}'
+                            content='{"nickname":"光影剧Lens1"}'
                         )
                     )
                 ]
@@ -299,8 +299,8 @@ class PageAndCaptchaTest(unittest.TestCase):
             "bilibili.quiz.helper.answer_model.secrets.token_hex",
             side_effect=["a" * 16, "b" * 16],
         ):
-            self.assertEqual(model.generate_nickname(), "光影剧Lens")
-            self.assertEqual(model.generate_nickname(), "光影剧Lens")
+            self.assertEqual(model.generate_nickname(), "光影剧Lens1")
+            self.assertEqual(model.generate_nickname(), "光影剧Lens1")
 
         user_prompts = [
             request["messages"][1]["content"]  # type: ignore[index]
@@ -604,7 +604,7 @@ class WorkflowQuestionTest(unittest.TestCase):
                 )
                 after_input_lines = [
                     line("设置昵称", 200, 120, 500, 180),
-                    line("光影剧Lens", 180, 270, 500, 340),
+                    line("光影剧Lens1", 180, 270, 500, 340),
                     line("取消", 180, 420, 300, 480),
                     line("确定", 400, 420, 520, 480),
                 ]
@@ -622,7 +622,7 @@ class WorkflowQuestionTest(unittest.TestCase):
             self.assertIsNone(confirmed)
             self.assertIsNone(repeated)
             self.assertEqual(model.nickname_calls, 1)
-            self.assertEqual(device.input_texts, ["光影剧Lens"])
+            self.assertEqual(device.input_texts, ["光影剧Lens1"])
             self.assertEqual(len(device.clicks), 2)
             self.assertTrue(workflow.nickname_confirm_clicked)
 

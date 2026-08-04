@@ -288,6 +288,7 @@ export default {
   batchProxyPhaseWaitingDevice: 'Waiting for device to start',
   batchProxyPhaseWaitingRom: 'Waiting for system readiness',
   batchProxyPhaseWaitingService: 'Waiting for proxy service',
+  proxyPhaseApplyingDeviceProfile: 'Applying device profile',
   batchProxyPhaseCheckingGoogle: 'Checking Google connectivity',
   batchProxyPhaseSuccess: 'Success',
   googleConnectivitySuccess: 'Google connected',

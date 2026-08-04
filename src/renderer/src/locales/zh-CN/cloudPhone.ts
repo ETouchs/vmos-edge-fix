@@ -278,6 +278,7 @@ export default {
   batchProxyPhaseWaitingDevice: '等待云机启动',
   batchProxyPhaseWaitingRom: '等待系统就绪',
   batchProxyPhaseWaitingService: '等待代理服务就绪',
+  proxyPhaseApplyingDeviceProfile: '应用设备环境中',
   batchProxyPhaseCheckingGoogle: '检测 Google 连通性',
   batchProxyPhaseSuccess: '成功',
   googleConnectivitySuccess: 'Google 已联通',

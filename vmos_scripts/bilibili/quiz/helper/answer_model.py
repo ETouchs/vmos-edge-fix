@@ -21,15 +21,15 @@ answerIndex 必须引用真实选项；confidence 为 0 到 1；reason 不超过
 NICKNAME_SYSTEM_PROMPT = """\
 你是一个影视推广账号昵称生成器。
 用户是一名影视剧推广工作者，请生成一个贴合影视、追剧、光影或推荐主题的昵称。
-昵称必须是自然、易记的中英文组合，其中中文部分必须为 3 到 5 个汉字，英文部分
-必须为 3 到 5 个英文字母，总长度为 6 到 10 个字符。
-只允许中文汉字和英文字母；不含数字、空格、标点、引号、平台名或“官方”字样。
+昵称必须是自然、易记的中英文数字组合，其中中文部分必须为 3 到 5 个汉字，英文部分
+必须为 3 到 5 个英文字母，且至少包含 1 个阿拉伯数字。
+只允许中文汉字、英文字母和数字；不含空格、标点、引号、平台名或“官方”字样。
 用户消息会提供仅用于打散重复结果的创意标识。每次必须基于该标识更换意象和选词，
 但昵称中不得出现或直接改写该标识，也不要复用示例昵称。
 只输出合法 JSON 对象，且只能包含 nickname。
-格式示例：{"nickname":"光影剧场Lens"}
+格式示例：{"nickname":"光影剧场Lens1"}
 """
-NICKNAME_ALLOWED_RE = re.compile(r"[\u4e00-\u9fffA-Za-z]+")
+NICKNAME_ALLOWED_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 
 
 def parse_generated_nickname(content: str) -> str:
@@ -48,13 +48,16 @@ def parse_generated_nickname(content: str) -> str:
     english_count = sum(
         "A" <= char <= "Z" or "a" <= char <= "z" for char in nickname
     )
+    digit_count = sum("0" <= char <= "9" for char in nickname)
     if (
         not NICKNAME_ALLOWED_RE.fullmatch(nickname)
         or not 3 <= chinese_count <= 5
         or not 3 <= english_count <= 5
+        or digit_count < 1
     ):
         raise RuntimeError(
-            "昵称必须只包含中文汉字和英文字母，且中文、英文分别为 3 到 5 个字符："
+            "昵称必须只包含中文汉字、英文字母和数字，且中文、英文分别为 3 到 5 个字符，"
+            "至少包含 1 个数字："
             f"{nickname!r}"
         )
     return nickname
@@ -162,14 +165,14 @@ class QuizAnswerModel:
         return answer
 
     def generate_nickname(self) -> str:
-        """为影视剧推广账号生成一个经过字符和长度校验的中英混合昵称。"""
+        """为影视剧推广账号生成一个经过字符和长度校验的中英数字混合昵称。"""
         # 不同设备任务原先发送完全相同的请求，temperature 只能增加随机性，不能
         # 防止模型高概率答案或服务端缓存导致重名。每次使用系统安全随机标识打散请求；
         # 标识只作为创意扰动，不允许出现在最终昵称中。
         creative_token = secrets.token_hex(8)
         user_prompt = (
-            "我是一个影视剧推广工作者，请生成一个中文 3～5 字、英文 3～5 字的"
-            "中英文组合昵称，只返回一个。"
+            "我是一个影视剧推广工作者，请生成一个中文 3～5 字、英文 3～5 字且至少包含 1 个数字的"
+            "中英文数字组合昵称，只返回一个。"
             f"本次创意标识：{creative_token}。该标识仅用于改变本次选词，不得出现在昵称中。"
         )
         LOGGER.info(

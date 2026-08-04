@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Device } from '@shared/ipc/data.types'
 
 const apiMocks = vi.hoisted(() => ({
@@ -19,7 +19,12 @@ vi.mock('@shared/api', () => ({
   request: apiMocks
 }))
 
-import { replaceDeviceProxy, restartAndReapplyDeviceProxy } from '../proxyDeviceApi'
+import {
+  replaceDeviceProxy,
+  restartAndReapplyDeviceProxy,
+  waitForDeviceRunning,
+  waitForRomReady
+} from '../proxyDeviceApi'
 
 const device = {
   id: 'device-1',
@@ -27,10 +32,28 @@ const device = {
   host_ip: '192.168.10.228'
 } as Device
 
+type ConsoleSpy = ReturnType<typeof vi.spyOn>
+
+let infoSpy: ConsoleSpy
+let warnSpy: ConsoleSpy
+let errorSpy: ConsoleSpy
+
+const findLogDetails = (calls: unknown[][], event: string) => {
+  const call = calls.find(([message]) => message === `[ProxyDeviceApi] ${event}`)
+  return call?.[1] as Record<string, unknown> | undefined
+}
+
 describe('proxyDeviceApi', () => {
   beforeEach(() => {
     apiMocks.get.mockReset().mockResolvedValue({ code: 200 })
     apiMocks.post.mockReset().mockResolvedValue({ code: 200 })
+    infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   test('replaces a proxy by stopping the old runtime before setting the new config', async () => {
@@ -51,10 +74,23 @@ describe('proxyDeviceApi', () => {
     expect(apiMocks.get.mock.invocationCallOrder[0]).toBeLessThan(
       apiMocks.post.mock.invocationCallOrder[0]
     )
+    expect(findLogDetails(infoSpy.mock.calls, 'proxy_stop_started')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id })
+    )
+    expect(findLogDetails(infoSpy.mock.calls, 'proxy_stop_succeeded')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id, durationMs: expect.any(Number) })
+    )
+    expect(findLogDetails(infoSpy.mock.calls, 'proxy_set_started')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id })
+    )
+    expect(findLogDetails(infoSpy.mock.calls, 'proxy_set_succeeded')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id, durationMs: expect.any(Number) })
+    )
   })
 
   test('clears the runtime before restart and reapplies the full config afterwards', async () => {
     const events: string[] = []
+    const phases: string[] = []
     apiMocks.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/container_api/v1/rom_status/EDGE001')) {
         events.push('rom')
@@ -77,34 +113,66 @@ describe('proxyDeviceApi', () => {
       params: { engineType: 1 },
       restart: async () => {
         events.push('restart')
-      }
+      },
+      onPhase: (phase) => phases.push(phase)
     })
 
     expect(events).toEqual(['stop', 'restart', 'poll', 'rom', 'stop', 'set'])
+    expect(phases).toEqual([
+      'closing_proxy',
+      'restarting',
+      'waiting_device',
+      'waiting_rom',
+      'closing_proxy',
+      'setting_proxy'
+    ])
+
+    expect(findLogDetails(infoSpy.mock.calls, 'device_reboot_callback_succeeded')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
+    expect(findLogDetails(infoSpy.mock.calls, 'wait_device_running_succeeded')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
+    expect(findLogDetails(infoSpy.mock.calls, 'wait_rom_ready_succeeded')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
   })
 
   test('retries stop and set while the container IPv4 is not ready', async () => {
+    const phases: string[] = []
     apiMocks.get
       .mockRejectedValueOnce({ msg: 'container not ready: no IPv4 found for container: EDGE001' })
       .mockResolvedValueOnce({ code: 200 })
 
-    await replaceDeviceProxy(device, { engineType: 1 })
+    await replaceDeviceProxy(device, { engineType: 1 }, undefined, (phase) => phases.push(phase))
 
     expect(apiMocks.get).toHaveBeenCalledTimes(2)
     expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(phases).toEqual(['closing_proxy', 'waiting_service', 'closing_proxy', 'setting_proxy'])
+    expect(findLogDetails(warnSpy.mock.calls, 'proxy_replace_retrying')).toEqual(
+      expect.objectContaining({ errorKind: 'container_not_ready' })
+    )
   })
 
   test('retries when the Android proxy service has not started listening yet', async () => {
+    const phases: string[] = []
     apiMocks.post
       .mockRejectedValueOnce({
         msg: '请求容器失败: Post "http://172.17.0.6:18183/api/setProxy": dial tcp 172.17.0.6:18183: connect: connection refused'
       })
       .mockResolvedValueOnce({ code: 200 })
 
-    await replaceDeviceProxy(device, { engineType: 1 })
+    await replaceDeviceProxy(device, { engineType: 1 }, undefined, (phase) => phases.push(phase))
 
     expect(apiMocks.get).toHaveBeenCalledTimes(2)
     expect(apiMocks.post).toHaveBeenCalledTimes(2)
+    expect(phases).toEqual([
+      'closing_proxy',
+      'setting_proxy',
+      'waiting_service',
+      'closing_proxy',
+      'setting_proxy'
+    ])
   })
 
   test('does not set the proxy when cleanup fails', async () => {
@@ -112,5 +180,66 @@ describe('proxyDeviceApi', () => {
 
     await expect(replaceDeviceProxy(device, { engineType: 0 })).rejects.toThrow('stop failed')
     expect(apiMocks.post).not.toHaveBeenCalled()
+    expect(findLogDetails(errorSpy.mock.calls, 'proxy_stop_failed')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
+  })
+
+  test('logs wait failures without exposing request or proxy data', async () => {
+    const secretParams = {
+      engineType: 1,
+      proxyName: 'socks5',
+      account: 'proxy-user-secret',
+      password: 'proxy-password-secret'
+    }
+    apiMocks.post.mockRejectedValue(new Error('device wait failed'))
+
+    await expect(
+      waitForDeviceRunning(device, undefined, { timeoutMs: 100, pollIntervalMs: 0 })
+    ).rejects.toThrow('device wait failed')
+
+    await expect(replaceDeviceProxy(device, secretParams)).rejects.toThrow('device wait failed')
+
+    const serializedLogs = JSON.stringify([
+      ...infoSpy.mock.calls,
+      ...warnSpy.mock.calls,
+      ...errorSpy.mock.calls
+    ])
+    expect(serializedLogs).not.toContain('proxy-user-secret')
+    expect(serializedLogs).not.toContain('proxy-password-secret')
+    expect(findLogDetails(errorSpy.mock.calls, 'wait_device_running_failed')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
+    expect(findLogDetails(errorSpy.mock.calls, 'proxy_set_failed')).toEqual(
+      expect.objectContaining({ durationMs: expect.any(Number) })
+    )
+  })
+
+  test('logs reboot callback failures with duration metadata', async () => {
+    const restartError = new Error('restart failed')
+
+    await expect(
+      restartAndReapplyDeviceProxy({
+        device,
+        params: { engineType: 1 },
+        restart: vi.fn().mockRejectedValue(restartError)
+      })
+    ).rejects.toThrow('restart failed')
+
+    expect(findLogDetails(errorSpy.mock.calls, 'device_reboot_callback_failed')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id, durationMs: expect.any(Number) })
+    )
+  })
+
+  test('logs ROM wait failures with duration metadata', async () => {
+    apiMocks.get.mockResolvedValue({ code: 500 })
+
+    await expect(
+      waitForRomReady(device, undefined, { timeoutMs: 0, pollIntervalMs: 0 })
+    ).rejects.toThrow('ROM did not become ready')
+
+    expect(findLogDetails(errorSpy.mock.calls, 'wait_rom_ready_failed')).toEqual(
+      expect.objectContaining({ deviceId: device.db_id, durationMs: expect.any(Number) })
+    )
   })
 })
