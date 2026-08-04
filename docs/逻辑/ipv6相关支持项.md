@@ -203,8 +203,9 @@ GET  http://{host_ip}:18182/android_api/v1/proxy_stop/{db_id}
 设置和关闭代理会生成合法的 IPv6 URL。
 
 为满足 CBS 的模式切换和运行态清理约束，当前分支的单台、批量设置已统一改为
-`proxy_stop -> proxy_set`；需要重启时还会在重启完成后用完整请求体再次执行该序列。
-新增的 `proxyDeviceApi.ts` 仍只通过 `buildApiUrl()` 生成两个接口地址，所以序列增加
+`proxy_stop -> proxy_set`。需要重启时先通过国家、语言和时区接口应用 IP 模拟环境，再在
+重启前后分别关闭代理，最终只设置一次完整代理并重注入 GPS。`proxyDeviceApi.ts` 和
+`proxySimulation.ts` 中的代理、地区、时区和 GPS 接口均通过 `buildApiUrl()` 生成地址，
 没有引入裸 IPv6 拼接。历史 2.2.4 行为见
 [2.2.4批量设置和关闭代理逻辑](./2.2.4批量设置和关闭代理逻辑.md)，当前修复链路见
 [代理设置、关闭与模式切换逻辑](./代理设置关闭与模式切换逻辑.md)。

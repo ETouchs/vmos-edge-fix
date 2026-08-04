@@ -286,18 +286,21 @@ import { request } from '@shared/api'
 import { buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { CONFIG_KEYS } from '@shared/constant'
-import { languages } from '../data/languages'
-import { parseCoordinate } from '@renderer/utils'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
 import {
-  replaceDeviceProxy,
-  restartAndReapplyDeviceProxy,
+  applyDeviceProxy,
   type ProxyOperationPhase
 } from '../utils/proxyDeviceApi'
 import { mergeProxyConfig } from '../utils/proxyPayload'
+import {
+  applyDeviceSimulationProfile,
+  buildProxySimulationProfile,
+  getDeviceLocaleSnapshot,
+  hasProxyCountry
+} from '../utils/proxySimulation'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -327,7 +330,7 @@ const proxyGroups = ref<Group[]>([])
 const formRef = ref<InstanceType<typeof ElForm>>()
 const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const checking = ref(false)
-type SetProxyOperationPhase = ProxyOperationPhase | 'applying_device_profile'
+type SetProxyOperationPhase = ProxyOperationPhase
 const operationPhase = ref<SetProxyOperationPhase | null>(null)
 const checkStrategy = ref<string>('default')
 const operationPhaseLabelKeys: Record<SetProxyOperationPhase, string> = {
@@ -492,6 +495,11 @@ const handleSave = () => {
         loading.value = true
         // 根据id 获取代理信息
         const proxy = proxyList.value.find((item) => item.id === proxyForm.value.id)
+        const simulationEnabled = checkVisible.value && proxyForm.value.ipSimulatorDisabled
+        if (simulationEnabled && !hasProxyCountry(proxy)) {
+          ElMessage.warning(t('cloudPhone.proxyCountryRequired'))
+          return
+        }
 
         // 获取中转代理信息
         const transferAgent = proxyList.value.find(
@@ -562,19 +570,51 @@ const handleSave = () => {
           params.nodes.push(buildProxyConfig(proxy))
         }
 
-        // CBS 的代理引擎切换和运行态更新要求先关闭旧代理，再应用完整配置。
-        await replaceDeviceProxy(
-          currentDevice.value as Device,
-          params,
-          undefined,
-          (phase) => (operationPhase.value = phase)
+        const device = currentDevice.value as Device
+        const simulationProfile =
+          simulationEnabled && proxy ? buildProxySimulationProfile(proxy, false) : undefined
+        const currentLocale = simulationProfile
+          ? await getDeviceLocaleSnapshot(device)
+          : undefined
+        const restartRequired = Boolean(
+          simulationProfile?.country && simulationProfile.country !== currentLocale?.country
         )
 
-        if (proxy && currentDevice.value) {
+        await applyDeviceProxy({
+          device,
+          params,
+          restartRequired,
+          onPhase: (phase) => (operationPhase.value = phase),
+          beforeRestart: simulationProfile
+            ? async () => {
+                operationPhase.value = 'applying_device_profile'
+                await applyDeviceSimulationProfile(device, simulationProfile, {
+                  current: currentLocale,
+                  applyGps: false
+                })
+              }
+            : undefined,
+          restart: async () => {
+            const res = await ipc.invoke<{
+              restartedDevices: Device[]
+              failedDevices: Device[]
+            }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(device)])
+
+            if (
+              !res.success ||
+              !res.data?.restartedDevices?.length ||
+              res.data.failedDevices.length
+            ) {
+              throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
+            }
+          }
+        })
+
+        if (proxy) {
           try {
             const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
               proxyId: proxy.id,
-              device: toRaw(currentDevice.value)
+              device: toRaw(device)
             })
             if (!bindingRes.success)
               console.warn('[SetProxy] Failed to record proxy binding', bindingRes.error)
@@ -583,144 +623,17 @@ const handleSave = () => {
           }
         }
 
-        let isCountryChanged = false
-
-        if (checkVisible.value && proxyForm.value.ipSimulatorDisabled) {
+        if (simulationProfile) {
           operationPhase.value = 'applying_device_profile'
-          // 查询当前实例国家、语言、时区
-          const countryLanguageTimezoneRes = await request.get(
-            buildApiUrl(
-              currentDevice.value?.host_ip || '',
-              `${API_CONFIG.PATHS.GET_DEVICE_COUNTRY_LANGUAGE_TIMEZONE}/${currentDevice.value?.db_id || ''}`
-            )
-          )
-
-          const country = countryLanguageTimezoneRes?.data?.country
-          const timezone = countryLanguageTimezoneRes?.data?.timezone
-
-          const {
-            country: proxyCountry,
-            timezone: proxyTimezone,
-            loc: proxyLoc
-          } = proxyInfo.value || {}
-          // 判断国家是否变更变更后需要重启
-
-          isCountryChanged = proxyCountry && proxyCountry !== country
-
-          if (isCountryChanged) {
-            // 设置国家
-            await request.post(
-              buildApiUrl(
-                currentDevice.value?.host_ip || '',
-                `${API_CONFIG.PATHS.SET_DEVICE_COUNTRY}/${currentDevice.value?.db_id || ''}`
-              ),
-              {
-                country: proxyCountry
-              },
-              {
-                timeout: 20 * 1000
-              }
-            )
-          }
-
-          if (proxyCountry) {
-            // 根据国家找语言
-            const language = languages.find((item) => item.countryCode === proxyCountry)
-            if (language) {
-              // 设置语言
-              await request.post(
-                buildApiUrl(
-                  currentDevice.value?.host_ip || '',
-                  `${API_CONFIG.PATHS.SET_DEVICE_LANGUAGE}/${currentDevice.value?.db_id || ''}`
-                ),
-                {
-                  country: proxyCountry,
-                  // 默认英文
-                  language: language?.languageCode
-                },
-                {
-                  timeout: 20 * 1000
-                }
-              )
-            }
-          }
-
-          if (proxyTimezone && proxyTimezone !== timezone) {
-            // 设置时区
-            await request.post(
-              buildApiUrl(
-                currentDevice.value?.host_ip || '',
-                `${API_CONFIG.PATHS.SET_DEVICE_TIMEZONE}/${currentDevice.value?.db_id || ''}`
-              ),
-              {
-                timezone: proxyTimezone
-              },
-              {
-                timeout: 20 * 1000
-              }
-            )
-          }
-
-          if (proxyLoc) {
-            const { longitude, latitude } = parseCoordinate(proxyLoc, 'latlng')
-            // 设置经纬度
-            await request.post(
-              buildApiUrl(
-                currentDevice.value?.host_ip || '',
-                `${API_CONFIG.PATHS.SET_DEVICE_LOCATION}/${currentDevice.value?.db_id || ''}`
-              ),
-              {
-                longitude,
-                latitude
-              },
-              {
-                timeout: 20 * 1000
-              }
-            )
-          }
-        }
-
-        if (isCountryChanged) {
-          try {
-            await ElMessageBox.confirm(
-              t('cloudPhone.countryChangedRestartConfirm'),
-              t('common.tips'),
-              {
-                confirmButtonText: t('common.confirm'),
-                cancelButtonText: t('common.cancel'),
-                type: 'success'
-              }
-            )
-          } catch {
-            visible.value = false
-            return
-          }
-
-          await restartAndReapplyDeviceProxy({
-            device: currentDevice.value as Device,
-            params,
-            onPhase: (phase) => (operationPhase.value = phase),
-            restart: async () => {
-              const res = await ipc.invoke<{
-                restartedDevices: Device[]
-                failedDevices: Device[]
-              }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(currentDevice.value)])
-
-              if (
-                !res.success ||
-                !res.data?.restartedDevices?.length ||
-                res.data.failedDevices.length
-              ) {
-                throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
-              }
-            }
+          await applyDeviceSimulationProfile(device, simulationProfile, {
+            current: restartRequired ? undefined : currentLocale,
+            applyLocale: !restartRequired,
+            applyGps: true
           })
-          ElMessage.success(t('common.operationSuccess'))
-          visible.value = false
-        } else {
-          ElMessage.success(t('common.operationSuccess'))
-          visible.value = false
         }
+
+        ElMessage.success(t('common.operationSuccess'))
+        visible.value = false
       } catch (error: any) {
         ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
       } finally {

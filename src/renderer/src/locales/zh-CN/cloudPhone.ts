@@ -291,6 +291,10 @@ export default {
   parseFailed: '代理链接解析失败',
   proxySavedButFailed: '代理已应用，但保存到代理库失败',
   ipSimulatorNeedCheck: '请先选择带有出口信息的代理，或完成代理检测',
+  proxyCountryRequired:
+    '代理没有国家信息，请先使用 IPMap/IPInfo 测试代理，或关闭 IP 仿真后再设置',
+  batchProxyCountryRequired:
+    '有 {proxyCount} 个代理缺少国家信息，影响 {deviceCount} 台云机。请先使用 IPMap/IPInfo 测试代理，或关闭 IP 仿真后再设置',
   setProxyTitle: '设置代理({name})',
   currentProxy: '当前代理',
   transferProxy: '中转代理',

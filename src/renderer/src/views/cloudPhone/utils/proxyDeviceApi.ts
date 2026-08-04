@@ -4,6 +4,7 @@ import { API_CONFIG, buildApiUrl, request } from '@shared/api'
 export type ProxyOperationPhase =
   | 'closing_proxy'
   | 'setting_proxy'
+  | 'applying_device_profile'
   | 'restarting'
   | 'waiting_device'
   | 'waiting_rom'
@@ -219,7 +220,8 @@ const isContainerNotReadyError = (error: unknown) => {
     (message) =>
       typeof message === 'string' &&
       (/container not ready:\s*no ipv4 found for container/i.test(message) ||
-        /18183\/api\/setProxy[\s\S]*connection refused/i.test(message))
+        /18183\/api\/setProxy[\s\S]*connection refused/i.test(message) ||
+        /instance (?:is )?(?:not running|rebooting)/i.test(message))
   )
 }
 
@@ -434,4 +436,33 @@ export const restartAndReapplyDeviceProxy = async ({
     })
     throw error
   }
+}
+
+/**
+ * 设置代理的统一入口。重启分支不能先调用 replaceDeviceProxy，否则会重复设置。
+ */
+export const applyDeviceProxy = async ({
+  device,
+  params,
+  restartRequired,
+  beforeRestart,
+  restart,
+  signal,
+  onPhase
+}: {
+  device: Device
+  params: Record<string, any>
+  restartRequired: boolean
+  beforeRestart?: () => Promise<void>
+  restart?: () => Promise<void>
+  signal?: AbortSignal
+  onPhase?: (phase: ProxyOperationPhase) => void
+}) => {
+  if (!restartRequired) {
+    return replaceDeviceProxy(device, params, signal, onPhase)
+  }
+  if (!restart) throw new Error('Restart callback is required')
+
+  await beforeRestart?.()
+  return restartAndReapplyDeviceProxy({ device, params, restart, signal, onPhase })
 }

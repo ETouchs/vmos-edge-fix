@@ -1,7 +1,6 @@
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import type { Proxy } from '@shared/ipc/data.types'
-import { parseCoordinate } from '@renderer/utils'
-import { languages } from '../data/languages'
+import { buildProxySimulationProfile } from './proxySimulation'
 
 export interface ProxyFormState {
   id: string
@@ -133,23 +132,6 @@ const buildProxyConfig = (
   return config
 }
 
-const buildExtraData = (proxy: Pick<Proxy, 'country' | 'timezone' | 'loc'>, isRestart: boolean) => {
-  const language = proxy.country
-    ? languages.find((item) => item.countryCode === proxy.country)?.languageCode
-    : undefined
-  const coordinate = proxy.loc ? parseCoordinate(proxy.loc, 'latlng') : undefined
-
-  return {
-    enabled: true,
-    country: proxy.country,
-    language,
-    timezone: proxy.timezone,
-    longitude: coordinate?.longitude,
-    latitude: coordinate?.latitude,
-    isRestart
-  }
-}
-
 export const buildProxyPayload = (
   form: ProxyFormState,
   proxyList: Proxy[],
@@ -192,7 +174,7 @@ export const buildProxyPayload = (
   params.proxyHash = computeProxyHash(proxyIdentity(proxy))
   params.nodes.push(buildProxyConfig(proxy, parseConfigFailedMessage))
   params.extraData = form.ipSimulatorDisabled
-    ? buildExtraData(proxy, isRestart)
+    ? buildProxySimulationProfile(proxy, isRestart)
     : { enabled: false, isRestart: false }
 
   return params
@@ -262,7 +244,7 @@ export const buildCustomProxyPayload = (
   params.nodes.push(buildProxyConfig(proxy, parseConfigFailedMessage))
 
   if (form.ipSimulatorDisabled && proxyInfo) {
-    params.extraData = buildExtraData(proxyInfo, isRestart)
+    params.extraData = buildProxySimulationProfile(proxyInfo, isRestart)
   }
 
   return params

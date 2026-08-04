@@ -301,6 +301,10 @@ export default {
   parseFailed: 'Failed to parse proxy link',
   proxySavedButFailed: 'Proxy applied, but failed to save it to the proxy library',
   ipSimulatorNeedCheck: 'Select a proxy with exit information or complete a proxy test first',
+  proxyCountryRequired:
+    'The proxy has no country information. Test it with IPMap/IPInfo first, or disable IP simulation before setting it.',
+  batchProxyCountryRequired:
+    '{proxyCount} proxies used by {deviceCount} cloud phones have no country information. Test them with IPMap/IPInfo first, or disable IP simulation.',
   setProxyTitle: 'Set Proxy ({name})',
   currentProxy: 'Current Proxy',
   transferProxy: 'Transfer Proxy',

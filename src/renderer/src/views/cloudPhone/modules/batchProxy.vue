@@ -276,7 +276,9 @@
             {{ t('cloudPhone.ipSimulator') }}
             <el-tooltip
               :content="
-                hasExitInfo ? t('cloudPhone.ipSimulatorTip') : t('cloudPhone.ipSimulatorNeedCheck')
+                hasCountryInfo
+                  ? t('cloudPhone.ipSimulatorTip')
+                  : t('cloudPhone.proxyCountryRequired')
               "
               placement="top"
             >
@@ -284,17 +286,15 @@
             </el-tooltip>
           </span>
           <el-switch
-            :model-value="hasExitInfo ? proxyForm.ipSimulatorDisabled : false"
-            :disabled="isFormReadonly || !hasExitInfo"
-            @update:model-value="
-              (value) => {
-                proxyForm.ipSimulatorDisabled = value
-                if (!value) isRestart = false
-              }
-            "
+            :model-value="proxyForm.ipSimulatorDisabled"
+            :disabled="isFormReadonly"
+            @update:model-value="handleIpSimulatorChange"
           />
         </div>
-        <div v-if="proxyForm.ipSimulatorDisabled && hasExitInfo" class="switch-row ip-restart-row">
+        <div
+          v-if="proxyForm.ipSimulatorDisabled && hasCountryInfo"
+          class="switch-row ip-restart-row"
+        >
           <span class="field-label">
             {{ t('cloudPhone.batchProxyIsStart') }}
             <el-tooltip :content="t('cloudPhone.batchProxyIsStartTip')" placement="top">
@@ -412,11 +412,16 @@ import {
   type ParsedProxy
 } from '../utils/proxyPayload'
 import {
-  replaceDeviceProxy,
-  restartAndReapplyDeviceProxy,
+  applyDeviceProxy,
   type ProxyOperationPhase
 } from '../utils/proxyDeviceApi'
 import { checkGoogleConnectivity } from '../utils/googleConnectivity'
+import {
+  applyDeviceSimulationProfile,
+  hasProxyCountry,
+  summarizeMissingProxyCountries,
+  type ProxySimulationProfile
+} from '../utils/proxySimulation'
 
 type Mode = 'set' | 'close'
 type AssignMode = 'uniform' | 'one-to-one'
@@ -461,12 +466,23 @@ const selectedProxy = computed(() => proxyList.value.find((item) => item.id === 
 const handleUsageDetail = (proxy: Proxy) => {
   usageDialogRef.value?.init(proxy)
 }
-const hasExitInfo = computed(() => {
-  if (isOneToOne.value) return true
-  if (proxyMode.value === 'custom') return !!customProxyInfo.value
-  const proxy = selectedProxy.value
-  return !!(proxy && (proxy.ip || proxy.country || proxy.timezone || proxy.loc))
+const hasCountryInfo = computed(() => {
+  if (isOneToOne.value) {
+    const proxyIds = devices.value.map((device) => deviceProxyMap.value[device.db_id || ''])
+    if (proxyIds.some((proxyId) => !proxyId)) return false
+    return summarizeMissingProxyCountries(proxyIds, proxyList.value).deviceCount === 0
+  }
+  if (proxyMode.value === 'custom') return hasProxyCountry(customProxyInfo.value)
+  return hasProxyCountry(selectedProxy.value)
 })
+const handleIpSimulatorChange = (value: boolean) => {
+  if (value && !hasCountryInfo.value) {
+    ElMessage.warning(t('cloudPhone.proxyCountryRequired'))
+    return
+  }
+  proxyForm.value.ipSimulatorDisabled = value
+  if (!value) isRestart.value = false
+}
 const dialogTitle = computed(() =>
   isSetMode.value ? t('cloudPhone.batchSetProxyTitle') : t('cloudPhone.batchCloseProxyTitle')
 )
@@ -512,6 +528,7 @@ const phaseLabelKeys: Record<BatchProxyPhase, string> = {
   waiting_device: 'cloudPhone.batchProxyPhaseWaitingDevice',
   waiting_rom: 'cloudPhone.batchProxyPhaseWaitingRom',
   waiting_service: 'cloudPhone.batchProxyPhaseWaitingService',
+  applying_device_profile: 'cloudPhone.proxyPhaseApplyingDeviceProfile',
   checking_google: 'cloudPhone.batchProxyPhaseCheckingGoogle'
 }
 
@@ -738,6 +755,35 @@ const validateSetForm = () => {
   if (proxyForm.value.isTransferAgent && !proxyForm.value.transferAgentId) {
     throw new Error(t('cloudPhone.selectTransferAgent'))
   }
+
+  if (!proxyForm.value.ipSimulatorDisabled) return
+
+  if (isOneToOne.value) {
+    const proxyIds = devices.value.map((device) => deviceProxyMap.value[device.db_id || ''])
+    const missing = summarizeMissingProxyCountries(proxyIds, proxyList.value)
+    if (missing.deviceCount > 0) {
+      throw new Error(
+        t('cloudPhone.batchProxyCountryRequired', {
+          proxyCount: missing.proxyCount,
+          deviceCount: missing.deviceCount
+        })
+      )
+    }
+    return
+  }
+
+  const hasCountry =
+    proxyMode.value === 'custom'
+      ? hasProxyCountry(customProxyInfo.value)
+      : hasProxyCountry(selectedProxy.value)
+  if (!hasCountry) {
+    throw new Error(
+      t('cloudPhone.batchProxyCountryRequired', {
+        proxyCount: 1,
+        deviceCount: devices.value.length
+      })
+    )
+  }
 }
 
 const enqueueSetProxyTasks = () => {
@@ -747,6 +793,7 @@ const enqueueSetProxyTasks = () => {
   const parsedSnapshot = parsedCustomProxy.value ? { ...parsedCustomProxy.value } : null
   const customInfoSnapshot = customProxyInfo.value ? { ...customProxyInfo.value } : null
   const customProxyIdPromise = customProxySavePromise
+  const useCustomProxy = !isOneToOne.value && proxyMode.value === 'custom'
   const restartSnapshot = formSnapshot.ipSimulatorDisabled ? isRestart.value : false
 
   devices.value.forEach((device) => {
@@ -760,7 +807,7 @@ const enqueueSetProxyTasks = () => {
           ? { ...formSnapshot, id: proxyMapSnapshot[device.db_id || ''] }
           : formSnapshot
         const params =
-          proxyMode.value === 'custom' && parsedSnapshot
+          useCustomProxy && parsedSnapshot
             ? buildCustomProxyPayload(
                 parsedSnapshot,
                 deviceForm,
@@ -771,42 +818,43 @@ const enqueueSetProxyTasks = () => {
               )
             : buildProxyPayload(deviceForm, proxySnapshot, t('proxy.parseConfigFailed'), false)
 
-        await replaceDeviceProxy(
-          task.meta.device,
+        const simulationProfile =
+          params.extraData?.enabled === true
+            ? (params.extraData as ProxySimulationProfile)
+            : undefined
+
+        await applyDeviceProxy({
+          device: task.meta.device,
           params,
-          task.controller.signal,
-          (phase) => updateTaskPhase(task, phase)
-        )
-
-        if (restartSnapshot) {
-          await restartAndReapplyDeviceProxy({
-            device: task.meta.device,
-            params,
-            signal: task.controller.signal,
-            onPhase: (phase) => updateTaskPhase(task, phase),
-            restart: async () => {
-              const restartRes = await ipc.invoke<{
-                restartedDevices: Device[]
-                failedDevices: Device[]
-              }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(task.meta.device)])
-
-              if (
-                !restartRes.success ||
-                !restartRes.data?.restartedDevices?.length ||
-                restartRes.data.failedDevices.length
-              ) {
-                throw new Error(getErrorMessage(restartRes.error) || t('cloudPhone.restartFailed'))
+          restartRequired: restartSnapshot,
+          signal: task.controller.signal,
+          onPhase: (phase) => updateTaskPhase(task, phase),
+          beforeRestart: simulationProfile
+            ? async () => {
+                updateTaskPhase(task, 'applying_device_profile')
+                await applyDeviceSimulationProfile(task.meta.device, simulationProfile, {
+                  applyGps: false,
+                  signal: task.controller.signal
+                })
               }
-            }
-          })
-        }
+            : undefined,
+          restart: async () => {
+            const restartRes = await ipc.invoke<{
+              restartedDevices: Device[]
+              failedDevices: Device[]
+            }>(DATA_EVENTS.DEVICE_RESTARTED, [toRaw(task.meta.device)])
 
-        updateTaskPhase(task, 'checking_google')
-        const googleResult = await checkGoogleConnectivity(
-          task.meta.device,
-          task.controller.signal
-        )
-        if (proxyMode.value === 'select' && deviceForm.id) {
+            if (
+              !restartRes.success ||
+              !restartRes.data?.restartedDevices?.length ||
+              restartRes.data.failedDevices.length
+            ) {
+              throw new Error(getErrorMessage(restartRes.error) || t('cloudPhone.restartFailed'))
+            }
+          }
+        })
+
+        if (!useCustomProxy && deviceForm.id) {
           try {
             const bindingRes = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
               proxyId: deviceForm.id,
@@ -817,7 +865,7 @@ const enqueueSetProxyTasks = () => {
           } catch (error) {
             console.warn('[BatchProxy] Failed to record proxy binding', error)
           }
-        } else if (proxyMode.value === 'custom' && customProxyIdPromise) {
+        } else if (useCustomProxy && customProxyIdPromise) {
           void customProxyIdPromise.then((proxyId) => {
             if (proxyId) {
               void ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
@@ -827,6 +875,21 @@ const enqueueSetProxyTasks = () => {
             }
           })
         }
+
+        if (restartSnapshot && simulationProfile) {
+          updateTaskPhase(task, 'applying_device_profile')
+          await applyDeviceSimulationProfile(task.meta.device, simulationProfile, {
+            applyLocale: false,
+            applyGps: true,
+            signal: task.controller.signal
+          })
+        }
+
+        updateTaskPhase(task, 'checking_google')
+        const googleResult = await checkGoogleConnectivity(
+          task.meta.device,
+          task.controller.signal
+        )
         return {
           message: googleResult.connected
             ? `${t('cloudPhone.proxySetSuccess')}；${t('cloudPhone.googleConnectivitySuccess')}`
