@@ -60,6 +60,7 @@ class CaptchaLayout:
     image_bbox: PixelBBox
     confirm_bbox: PixelBBox
     refresh_bbox: PixelBBox
+    target_count: int
     candidates: tuple[CandidateRegion, ...]
     model_image: bytes
     digest: str
@@ -101,6 +102,22 @@ def _box_width(box: PixelBBox) -> int:
 
 def _box_height(box: PixelBBox) -> int:
     return box[3] - box[1]
+
+
+def _contains_bbox(outer: PixelBBox, inner: PixelBBox) -> bool:
+    """返回 inner 是否完整位于 outer 内。"""
+    return (
+        outer[0] <= inner[0] < inner[2] <= outer[2]
+        and outer[1] <= inner[1] < inner[3] <= outer[3]
+    )
+
+
+def _bbox_intersection_area(first: PixelBBox, second: PixelBBox) -> int:
+    """返回两个像素框的交集面积。"""
+    return max(0, min(first[2], second[2]) - max(first[0], second[0])) * max(
+        0,
+        min(first[3], second[3]) - max(first[1], second[1]),
+    )
 
 
 def _encode_png(cv2: Any, image: Any) -> bytes:
@@ -264,12 +281,26 @@ class CaptchaLayoutDetector:
             round(mx + mw * 0.82),
             image_bbox[1],
         )
+        self._validate_layout_geometry(
+            (0, 0, width, height),
+            modal_bbox,
+            target_bbox,
+            image_bbox,
+            confirm_bbox,
+            refresh_bbox,
+        )
+        target_count = self._target_count(screen, target_bbox, cv2, np)
         candidates = self._candidate_regions(
             screen,
             image_bbox,
             cv2,
             np,
         )
+        if target_count > len(candidates):
+            raise RuntimeError(
+                "验证码目标字数量超过候选区域数量："
+                f"targets={target_count} candidates={len(candidates)}"
+            )
         model_image = self._build_model_image(
             screen,
             target_bbox,
@@ -279,21 +310,23 @@ class CaptchaLayoutDetector:
         )
         digest = hashlib.sha256(model_image).hexdigest()
         layout = CaptchaLayout(
-            modal_bbox,
-            target_bbox,
-            image_bbox,
-            confirm_bbox,
-            refresh_bbox,
-            candidates,
-            model_image,
-            digest,
+            modal_bbox=modal_bbox,
+            target_bbox=target_bbox,
+            image_bbox=image_bbox,
+            confirm_bbox=confirm_bbox,
+            refresh_bbox=refresh_bbox,
+            target_count=target_count,
+            candidates=candidates,
+            model_image=model_image,
+            digest=digest,
         )
         LOGGER.info(
             "验证码本地布局检测完成：modal=%s target=%s image=%s "
-            "candidate_count=%d confirm=%s refresh=%s digest=%s",
+            "target_count=%d candidate_count=%d confirm=%s refresh=%s digest=%s",
             modal_bbox,
             target_bbox,
             image_bbox,
+            target_count,
             len(candidates),
             confirm_bbox,
             refresh_bbox,
@@ -312,6 +345,120 @@ class CaptchaLayoutDetector:
             ],
         )
         return layout
+
+    def _validate_layout_geometry(
+        self,
+        screen_bbox: PixelBBox,
+        modal_bbox: PixelBBox,
+        target_bbox: PixelBBox,
+        image_bbox: PixelBBox,
+        confirm_bbox: PixelBBox,
+        refresh_bbox: PixelBBox,
+    ) -> None:
+        """联合校验验证码各区域层级和相对位置，避免误用无关轮廓。"""
+        if not _contains_bbox(screen_bbox, modal_bbox):
+            raise RuntimeError(f"验证码弹窗越过屏幕边界：bbox={modal_bbox}")
+        for name, bbox in (
+            ("target", target_bbox),
+            ("image", image_bbox),
+            ("confirm", confirm_bbox),
+            ("refresh", refresh_bbox),
+        ):
+            if not _contains_bbox(modal_bbox, bbox):
+                raise RuntimeError(
+                    f"验证码区域不在弹窗内：name={name} bbox={bbox} "
+                    f"modal={modal_bbox}"
+                )
+        if target_bbox[3] > image_bbox[1]:
+            raise RuntimeError("验证码目标字条与候选图片区发生垂直重叠")
+        if confirm_bbox[1] < image_bbox[3] or refresh_bbox[1] < image_bbox[3]:
+            raise RuntimeError("验证码底部按钮进入候选图片区")
+        modal_center_x = (modal_bbox[0] + modal_bbox[2]) / 2
+        confirm_center_x = (confirm_bbox[0] + confirm_bbox[2]) / 2
+        refresh_center_x = (refresh_bbox[0] + refresh_bbox[2]) / 2
+        if confirm_center_x <= modal_center_x or refresh_center_x >= modal_center_x:
+            raise RuntimeError(
+                "验证码确认/刷新按钮左右位置异常："
+                f"confirm={confirm_bbox} refresh={refresh_bbox}"
+            )
+        if _bbox_intersection_area(confirm_bbox, refresh_bbox) > 0:
+            raise RuntimeError("验证码确认按钮与刷新按钮区域重叠")
+
+    def _target_count(
+        self,
+        screen: Any,
+        target_bbox: PixelBBox,
+        cv2: Any,
+        np: Any,
+    ) -> int:
+        """按目标字条的水平墨迹跨度估算 1～4 个待点击字形。
+
+        目标字存在旋转和笔画断裂，直接按连通域计数会把一个汉字拆成多块。验证码
+        字形的单字宽度相对字条高度稳定，因此先过滤顶部/底部边线和提示语冒号等
+        小块，再用有效墨迹总跨度估算数量；结果不可信时拒绝自动点击。
+        """
+        left, top, right, bottom = target_bbox
+        crop = screen[top:bottom, left:right]
+        if crop.size == 0:
+            raise RuntimeError("验证码目标字条裁剪为空")
+        height, width = crop.shape[:2]
+        vertical_margin = max(2, round(height * 0.10))
+        if height <= vertical_margin * 2:
+            raise RuntimeError("验证码目标字条高度不足")
+        gray = cv2.cvtColor(
+            crop[vertical_margin : height - vertical_margin],
+            cv2.COLOR_BGR2GRAY,
+        )
+        ink = (gray < 210).astype(np.uint8)
+        minimum_column_ink = max(3, round(gray.shape[0] * 0.025))
+        active = (ink.sum(axis=0) >= minimum_column_ink).astype(np.uint8)
+        close_width = max(3, round(height * 0.035))
+        active = cv2.morphologyEx(
+            active.reshape(1, width),
+            cv2.MORPH_CLOSE,
+            np.ones((1, close_width), np.uint8),
+        ).ravel()
+
+        minimum_run_width = max(8, round(height * 0.08))
+        minimum_run_ink = max(40, round(gray.shape[0] * 0.7))
+        runs: list[tuple[int, int]] = []
+        start: int | None = None
+        for index, value in enumerate([*active.tolist(), 0]):
+            if value and start is None:
+                start = index
+            elif not value and start is not None:
+                run_ink = int(ink[:, start:index].sum())
+                if (
+                    index - start >= minimum_run_width
+                    and run_ink >= minimum_run_ink
+                ):
+                    runs.append((start, index))
+                start = None
+        if not runs:
+            raise RuntimeError("验证码目标字条没有检测到有效字形墨迹")
+
+        ink_span = runs[-1][1] - runs[0][0]
+        estimated_cell_width = height * 0.53
+        target_count = round(ink_span / estimated_cell_width)
+        if not 1 <= target_count <= 4:
+            raise RuntimeError(
+                "验证码目标字数量估算异常："
+                f"count={target_count} ink_span={ink_span} target_height={height}"
+            )
+        per_target_width = ink_span / target_count
+        if not height * 0.38 <= per_target_width <= height * 0.72:
+            raise RuntimeError(
+                "验证码目标字间距不满足质量门槛："
+                f"count={target_count} per_target_width={per_target_width:.1f} "
+                f"target_height={height}"
+            )
+        LOGGER.debug(
+            "验证码目标字数量检测完成：count=%d ink_span=%d runs=%s",
+            target_count,
+            ink_span,
+            runs,
+        )
+        return target_count
 
     def _candidate_regions(
         self,
@@ -501,6 +648,7 @@ class CaptchaLayoutDetector:
 def parse_captcha_match(
     raw_text: str,
     candidate_ids: set[str],
+    expected_count: int | None = None,
 ) -> CaptchaMatchResult:
     """严格解析验证码字形匹配 JSON。"""
     text = raw_text.strip()
@@ -537,6 +685,11 @@ def parse_captcha_match(
     raw_matches = value["matches"]
     if not isinstance(raw_matches, list) or not raw_matches:
         raise RuntimeError("验证码模型 matches 必须是非空数组")
+    if expected_count is not None and len(raw_matches) != expected_count:
+        raise RuntimeError(
+            "验证码模型匹配数量与目标字数量不一致："
+            f"expected={expected_count} actual={len(raw_matches)}"
+        )
     matches: list[CaptchaMatch] = []
     used: set[str] = set()
     for position, raw_match in enumerate(raw_matches):
@@ -588,11 +741,17 @@ class CaptchaMatcher:
                 cached.confidence,
             )
             return cached, True
-        response = self.model.complete(layout.model_image, MATCH_PROMPT)
+        prompt = (
+            f"{MATCH_PROMPT}\n"
+            f"本次 TARGET 区域包含且只包含 {layout.target_count} 个目标字形；"
+            f"matches 必须恰好返回 {layout.target_count} 项。"
+        )
+        response = self.model.complete(layout.model_image, prompt)
         try:
             result = parse_captcha_match(
                 response.text,
                 {candidate.candidate_id for candidate in layout.candidates},
+                layout.target_count,
             )
         except RuntimeError as exc:
             raise RuntimeError(

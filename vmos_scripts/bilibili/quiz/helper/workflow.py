@@ -15,7 +15,11 @@ from bilibili.quiz.helper.captcha import (
     refresh_captcha,
     submit_captcha,
 )
-from bilibili.quiz.helper.captcha_vision import CaptchaLayoutDetector, CaptchaMatcher
+from bilibili.quiz.helper.captcha_vision import (
+    CaptchaLayout,
+    CaptchaLayoutDetector,
+    CaptchaMatcher,
+)
 from bilibili.quiz.helper.config import QuizConfig
 from bilibili.quiz.helper.question_bank import (
     QuestionBank,
@@ -84,7 +88,8 @@ class QuizWorkflow:
         self.last_clicked_option_index: int | None = None
         self.attempted_option_indices: set[int] = set()
         self.captcha_attempt_count = 0
-        self.submitted_captcha_hashes: set[str] = set()
+        self.pending_captcha_digest: str | None = None
+        self.rejected_captcha_hashes: set[str] = set()
         self.generated_nickname: str | None = None
         self.nickname_entered = False
         self.nickname_confirm_clicked = False
@@ -165,8 +170,14 @@ class QuizWorkflow:
                 self._wait_retry("页面识别失败，等待后重试")
                 continue
 
-            if kind != "captcha":
+            if kind not in {"captcha", "unknown"}:
+                captcha_confirmed = self._confirm_captcha_submission(
+                    f"OCR 识别到稳定后续页面 {kind}"
+                )
                 self.captcha_attempt_count = 0
+                self.rejected_captcha_hashes.clear()
+                if captcha_confirmed and self.config.execution.once:
+                    return self._finish(0, "once 验证码业务结果确认成功")
             if kind == "quiz_complete":
                 self._confirm_pending("进入答题完成页")
                 exit_code = self._handle_quiz_complete(lines, width, height)
@@ -437,7 +448,7 @@ class QuizWorkflow:
         except RuntimeError as exc:
             self.captcha_attempt_count += 1
             LOGGER.warning(
-                "验证码本地布局检测失败，因刷新按钮未通过校验而不盲点："
+                "验证码本地布局检测失败，本轮不盲点且无法安全刷新："
                 "attempt=%d/%d error=%s",
                 self.captcha_attempt_count,
                 MAX_CAPTCHA_ATTEMPTS,
@@ -448,11 +459,48 @@ class QuizWorkflow:
             self._wait_retry("验证码布局检测失败")
             return None
 
-        if layout.digest in self.submitted_captcha_hashes:
-            LOGGER.info("验证码组合图与已提交内容相同，跳过重复点击")
+        if self.pending_captcha_digest is not None:
+            previous_digest = self.pending_captcha_digest
+            if layout.digest == previous_digest:
+                LOGGER.warning(
+                    "验证码业务结果未通过，禁止再次提交同一挑战：digest=%s",
+                    layout.digest,
+                )
+                self.rejected_captcha_hashes.add(layout.digest)
+                self.pending_captcha_digest = None
+            else:
+                LOGGER.warning(
+                    "验证码提交后仍停留在验证码页，但挑战内容已经变化："
+                    "previous=%s current=%s",
+                    previous_digest,
+                    layout.digest,
+                )
+                self.rejected_captcha_hashes.add(previous_digest)
+                self.pending_captcha_digest = None
+                if self.config.execution.once:
+                    return self._finish(1, "once 验证码未离开但挑战已变化")
+
+        if layout.digest in self.rejected_captcha_hashes:
+            refreshed = refresh_captcha(
+                layout,
+                width,
+                height,
+                self.device,
+                self.config.click.jitter,
+                self.config.execution.dry_run,
+                "当前验证码已经提交失败，禁止重复提交",
+            )
+            self.captcha_attempt_count += 1
+            LOGGER.warning(
+                "已拒绝验证码的刷新结果：digest=%s refreshed=%s attempt=%d/%d",
+                layout.digest,
+                refreshed,
+                self.captcha_attempt_count,
+                MAX_CAPTCHA_ATTEMPTS,
+            )
             if self.config.execution.once:
-                return self._finish(0, "once 验证码已提交")
-            self._wait_retry("验证码提交后页面尚未变化")
+                return self._finish(1, "once 验证码业务结果未通过")
+            self._wait_retry("验证码业务结果未通过，等待刷新后的新挑战")
             return None
 
         self.captcha_attempt_count += 1
@@ -476,7 +524,7 @@ class QuizWorkflow:
             )
             if self.config.execution.once:
                 return self._finish(
-                    0 if self.config.execution.dry_run else int(not refreshed),
+                    0 if self.config.execution.dry_run else 1,
                     "once 验证码视觉匹配失败",
                 )
             self._wait_retry("验证码视觉匹配失败")
@@ -510,10 +558,22 @@ class QuizWorkflow:
             )
             if self.config.execution.once:
                 return self._finish(
-                    0 if self.config.execution.dry_run else int(not refreshed),
+                    0 if self.config.execution.dry_run else 1,
                     "once 验证码置信度不足",
                 )
             self._wait_retry("验证码置信度不足")
+            return None
+
+        try:
+            layout, width, height = self._recapture_captcha_layout(layout.digest)
+        except RuntimeError as exc:
+            LOGGER.warning(
+                "验证码模型返回后的页面一致性校验失败，本轮不点击：%s",
+                exc,
+            )
+            if self.config.execution.once:
+                return self._finish(1, "once 验证码页面一致性校验失败")
+            self._wait_retry("验证码页面已变化或无法复核")
             return None
 
         success = submit_captcha(
@@ -526,7 +586,7 @@ class QuizWorkflow:
             self.config.execution.dry_run,
         )
         LOGGER.info(
-            "验证码处理完成：success=%s dry_run=%s attempt=%d/%d "
+            "验证码点击序列处理完成：success=%s dry_run=%s attempt=%d/%d "
             "match_ids=%s",
             success,
             self.config.execution.dry_run,
@@ -540,13 +600,11 @@ class QuizWorkflow:
             self._wait_retry("dry-run 已跳过验证码点击")
             return None
         if success:
-            self.submitted_captcha_hashes.add(layout.digest)
-            if self.config.execution.once:
-                return self._finish(0, "once 验证码提交完成")
-            self._wait_retry("验证码提交成功")
+            self.pending_captcha_digest = layout.digest
+            self._wait_retry("验证码点击序列已发送，等待业务页面确认")
             return None
         if self.captcha_attempt_count < MAX_CAPTCHA_ATTEMPTS:
-            refresh_captcha(
+            refreshed = refresh_captcha(
                 layout,
                 width,
                 height,
@@ -555,10 +613,57 @@ class QuizWorkflow:
                 False,
                 "验证码点击或确认失败",
             )
+            LOGGER.warning("验证码点击序列失败后的刷新结果：refreshed=%s", refreshed)
         if self.config.execution.once:
             return self._finish(1, "once 验证码提交失败")
         self._wait_retry("验证码提交失败")
         return None
+
+    def _recapture_captcha_layout(
+        self,
+        expected_digest: str,
+    ) -> tuple[CaptchaLayout, int, int]:
+        """模型返回后重新截图，确认验证码未变化并返回最新坐标布局。"""
+        try:
+            image = self.device.screenshot_png()
+            width, height = png_size(image)
+            lines = run_ocr(
+                image,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+            kind = page_kind(lines, height)
+            if kind != "captcha":
+                raise RuntimeError(f"最新页面类型不是验证码：type={kind}")
+            layout = self.captcha_detector.detect(image, lines)
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"重新截图或识别验证码失败：{exc}") from exc
+        if layout.digest != expected_digest:
+            raise RuntimeError(
+                "验证码内容在模型请求期间发生变化："
+                f"expected={expected_digest} actual={layout.digest}"
+            )
+        LOGGER.info(
+            "验证码页面一致性校验通过：digest=%s width=%d height=%d",
+            layout.digest,
+            width,
+            height,
+        )
+        return layout, width, height
+
+    def _confirm_captcha_submission(self, reason: str) -> bool:
+        """只有离开验证码并进入稳定页面后，才确认上次点击序列业务成功。"""
+        if self.pending_captcha_digest is None:
+            return False
+        LOGGER.info(
+            "验证码业务结果确认成功：reason=%s digest=%s",
+            reason,
+            self.pending_captcha_digest,
+        )
+        self.pending_captcha_digest = None
+        return True
 
     def _handle_early_submit(
         self,

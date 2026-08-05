@@ -40,6 +40,14 @@ class NicknameDialog:
     confirm_line: OcrLine
 
 
+def has_captcha_trigger(lines: list[OcrLine]) -> bool:
+    """兼容提示语被 OCR 拆行的情况，判断是否存在点选验证码提示。"""
+    if any(CAPTCHA_TRIGGER_RE.search(line.text) for line in lines):
+        return True
+    combined = "".join(line.text for line in lines)
+    return "点击" in combined and ("下图" in combined or "依次" in combined)
+
+
 def detect_quiz_page(lines: list[OcrLine]) -> str | None:
     """判断 OCR 结果是否处于答题、结果或昵称设置流程。"""
     nickname_dialog = detect_nickname_dialog(lines)
@@ -56,7 +64,10 @@ def detect_quiz_page(lines: list[OcrLine]) -> str | None:
     )
     if promotion_line is not None:
         return promotion_line.text
-    for detector in (CAPTCHA_TRIGGER_RE, EARLY_SUBMIT_RE, QUESTION_INDEX_RE):
+    if has_captcha_trigger(lines):
+        LOGGER.debug("答题页面判断命中验证码组合文本特征")
+        return CAPTCHA_TRIGGER_TEXT
+    for detector in (EARLY_SUBMIT_RE, QUESTION_INDEX_RE):
         for line in lines:
             if detector.search(line.text):
                 LOGGER.debug(
@@ -76,7 +87,7 @@ def page_kind(lines: list[OcrLine], screen_height: int) -> str:
         return "quiz_complete"
     if any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
         return "promotion_success"
-    if any(CAPTCHA_TRIGGER_RE.search(line.text) for line in lines):
+    if has_captcha_trigger(lines):
         return "captcha"
     if detect_early_submit(lines, screen_height) is not None:
         return "early_submit"

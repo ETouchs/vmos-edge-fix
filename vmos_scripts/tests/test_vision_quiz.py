@@ -16,7 +16,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from bilibili.quiz.helper import (
+    CandidateRegion,
+    CaptchaLayout,
     CaptchaLayoutDetector,
+    CaptchaMatch,
+    CaptchaMatchResult,
     QuestionBank,
     QuizAnswerModel,
     build_question_identity,
@@ -81,12 +85,18 @@ class FakeDevice:
     def __init__(self) -> None:
         self.clicks: list[tuple[int, int]] = []
         self.input_texts: list[str] = []
+        self.screenshots: list[bytes] = []
 
     def click(self, x: int, y: int) -> None:
         self.clicks.append((x, y))
 
     def input_text(self, text: str) -> None:
         self.input_texts.append(text)
+
+    def screenshot_png(self) -> bytes:
+        if not self.screenshots:
+            raise RuntimeError("测试没有准备截图")
+        return self.screenshots.pop(0)
 
 
 class FakeApp:
@@ -251,6 +261,16 @@ class PageAndCaptchaTest(unittest.TestCase):
             ),
             "captcha",
         )
+        self.assertEqual(
+            page_kind(
+                [
+                    line("请在下图", 0, 100, 100, 130),
+                    line("依次点击：", 110, 100, 220, 130),
+                ],
+                1000,
+            ),
+            "captcha",
+        )
         self.assertEqual(page_kind([], 1000), "unknown")
 
     def test_generated_nickname_contract(self) -> None:
@@ -351,6 +371,22 @@ class PageAndCaptchaTest(unittest.TestCase):
             ["C1", "C3"],
         )
 
+    def test_captcha_rejects_match_count_different_from_targets(self) -> None:
+        payload = {
+            "schema_version": 1,
+            "confidence": 0.99,
+            "matches": [
+                {"order": 0, "candidate_id": "C1", "confidence": 0.99}
+            ],
+            "reason": "只返回了部分目标",
+        }
+        with self.assertRaisesRegex(RuntimeError, "匹配数量与目标字数量不一致"):
+            parse_captcha_match(
+                json.dumps(payload, ensure_ascii=False),
+                {"C1", "C2", "C3"},
+                expected_count=2,
+            )
+
     def test_captcha_rejects_invalid_order_confidence_and_unknown_id(self) -> None:
         cases = [
             {
@@ -391,6 +427,21 @@ class PageAndCaptchaTest(unittest.TestCase):
             self.skipTest("缺少 OpenCV")
         image = np.full((1280, 720, 3), (20, 40, 80), dtype=np.uint8)
         cv2.rectangle(image, (40, 250), (680, 1000), (255, 255, 255), -1)
+        for center_x in (350, 440):
+            cv2.rectangle(
+                image,
+                (center_x - 28, 285),
+                (center_x + 28, 355),
+                (125, 125, 125),
+                7,
+            )
+            cv2.line(
+                image,
+                (center_x - 32, 320),
+                (center_x + 32, 320),
+                (125, 125, 125),
+                7,
+            )
         cv2.rectangle(image, (60, 390), (660, 830), (40, 90, 30), -1)
         for center, color in [
             ((170, 500), (255, 20, 220)),
@@ -410,9 +461,167 @@ class PageAndCaptchaTest(unittest.TestCase):
             line("确认", 525, 885, 600, 930),
         ]
         layout = CaptchaLayoutDetector().detect(encoded.tobytes(), lines)
+        self.assertEqual(layout.target_count, 2)
         self.assertGreaterEqual(len(layout.candidates), 3)
         self.assertGreater(len(layout.model_image), 1000)
         self.assertNotEqual(layout.confirm_bbox, layout.refresh_bbox)
+
+
+def fake_captcha_layout(digest: str = "captcha-digest") -> CaptchaLayout:
+    """构造验证码工作流测试使用的稳定布局。"""
+    return CaptchaLayout(
+        modal_bbox=(20, 100, 700, 1000),
+        target_bbox=(250, 120, 520, 240),
+        image_bbox=(40, 260, 680, 820),
+        confirm_bbox=(500, 850, 660, 940),
+        refresh_bbox=(100, 860, 160, 920),
+        target_count=2,
+        candidates=(
+            CandidateRegion("C1", (100, 300, 220, 420), (160, 360), 1000),
+            CandidateRegion("C2", (300, 450, 420, 570), (360, 510), 900),
+            CandidateRegion("C3", (480, 600, 600, 720), (540, 660), 800),
+        ),
+        model_image=b"model-image",
+        digest=digest,
+    )
+
+
+class FakeCaptchaDetector:
+    """返回固定布局并记录检测次数。"""
+
+    def __init__(self, layout: CaptchaLayout) -> None:
+        self.layout = layout
+        self.calls = 0
+
+    def detect(self, image: bytes, lines: list[OcrLine]) -> CaptchaLayout:
+        self.calls += 1
+        return self.layout
+
+
+class FakeCaptchaMatcher:
+    """返回固定高置信度结果并记录模型匹配次数。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def match(self, layout: CaptchaLayout) -> tuple[CaptchaMatchResult, bool]:
+        self.calls += 1
+        return (
+            CaptchaMatchResult(
+                0.99,
+                (
+                    CaptchaMatch(0, "C2", 0.99),
+                    CaptchaMatch(1, "C1", 0.99),
+                ),
+                "测试匹配",
+            ),
+            False,
+        )
+
+
+class WorkflowCaptchaTest(unittest.TestCase):
+    """验证验证码页面复核、业务确认与失败刷新闭环。"""
+
+    def _workflow(
+        self,
+        once: bool = False,
+    ) -> tuple[QuizWorkflow, FakeDevice, FakeCaptchaMatcher, CaptchaLayout]:
+        config = load_config(ROOT / "bilibili/quiz/config.template.yaml")
+        config = replace(
+            config,
+            execution=replace(config.execution, once=once, dry_run=False),
+        )
+        device = FakeDevice()
+        layout = fake_captcha_layout()
+        matcher = FakeCaptchaMatcher()
+        workflow = QuizWorkflow(
+            FakeApp(),  # type: ignore[arg-type]
+            device,  # type: ignore[arg-type]
+            config,
+            object(),
+            FakeAnswerModel(),  # type: ignore[arg-type]
+            FakeCaptchaDetector(layout),  # type: ignore[arg-type]
+            matcher,  # type: ignore[arg-type]
+            None,
+        )
+        return workflow, device, matcher, layout
+
+    def test_submit_waits_for_business_confirmation(self) -> None:
+        workflow, device, matcher, layout = self._workflow()
+        with (
+            patch.object(
+                workflow,
+                "_recapture_captcha_layout",
+                return_value=(layout, 720, 1280),
+            ),
+            patch("bilibili.quiz.helper.captcha.time.sleep"),
+            patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+        ):
+            result = workflow._handle_captcha(b"image", [], 720, 1280)
+
+        self.assertIsNone(result)
+        self.assertEqual(matcher.calls, 1)
+        self.assertEqual(len(device.clicks), 3)
+        self.assertEqual(workflow.pending_captcha_digest, layout.digest)
+        self.assertTrue(workflow._confirm_captcha_submission("进入下一页"))
+        self.assertIsNone(workflow.pending_captcha_digest)
+
+    def test_same_captcha_after_submit_refreshes_instead_of_skipping(self) -> None:
+        workflow, device, matcher, layout = self._workflow()
+        workflow.pending_captcha_digest = layout.digest
+        workflow.captcha_attempt_count = 1
+        with (
+            patch(
+                "bilibili.quiz.helper.workflow.refresh_captcha",
+                return_value=True,
+            ) as refresh,
+            patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+        ):
+            result = workflow._handle_captcha(b"image", [], 720, 1280)
+            repeated = workflow._handle_captcha(b"image", [], 720, 1280)
+
+        self.assertIsNone(result)
+        self.assertIsNone(repeated)
+        self.assertEqual(refresh.call_count, 2)
+        self.assertEqual(matcher.calls, 0)
+        self.assertEqual(device.clicks, [])
+        self.assertIsNone(workflow.pending_captcha_digest)
+
+    def test_recapture_rejects_changed_digest(self) -> None:
+        workflow, device, _, _ = self._workflow()
+        changed = fake_captcha_layout("changed-digest")
+        workflow.captcha_detector = FakeCaptchaDetector(changed)  # type: ignore[assignment]
+        device.screenshots.append(b"latest-png")
+        with (
+            patch(
+                "bilibili.quiz.helper.workflow.png_size",
+                return_value=(720, 1280),
+            ),
+            patch("bilibili.quiz.helper.workflow.run_ocr", return_value=[]),
+            patch(
+                "bilibili.quiz.helper.workflow.page_kind",
+                return_value="captcha",
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "模型请求期间发生变化"):
+                workflow._recapture_captcha_layout("expected-digest")
+
+    def test_changed_captcha_after_model_response_is_not_clicked(self) -> None:
+        workflow, device, matcher, _ = self._workflow()
+        with (
+            patch.object(
+                workflow,
+                "_recapture_captcha_layout",
+                side_effect=RuntimeError("digest changed"),
+            ),
+            patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+        ):
+            result = workflow._handle_captcha(b"image", [], 720, 1280)
+
+        self.assertIsNone(result)
+        self.assertEqual(matcher.calls, 1)
+        self.assertEqual(device.clicks, [])
+        self.assertIsNone(workflow.pending_captcha_digest)
 
 
 class WorkflowQuestionTest(unittest.TestCase):

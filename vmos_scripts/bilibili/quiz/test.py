@@ -284,6 +284,7 @@ def validate_local_image(
                     for match in result.matches
                 ],
                 "reason": result.reason,
+                "target_count": layout.target_count,
                 "candidate_count": len(layout.candidates),
                 "cache_hit": cache_hit,
                 "digest": layout.digest,
