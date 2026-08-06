@@ -8,23 +8,31 @@
           :prefix-icon="Search" clearable />
       </div>
 
-      <div class="sidebar-tabs">
-        <el-button text :type="groupingMode === 'host' ? 'primary' : ''" :bg="groupingMode === 'host'"
-          @click="handleGroupingModeChange('host')">
-          <svg-icon name="host" class="node-icon host-icon" :color="groupingMode === 'host' ? 'var(--el-color-primary)' : ''" />
-          &nbsp; {{ t('host.title') }}
-        </el-button>
-        <el-button text :type="groupingMode === 'device' ? 'primary' : ''" :bg="groupingMode === 'device'"
-          @click="handleGroupingModeChange('device')">
-          <svg-icon name="phone" class="node-icon host-icon" :color="groupingMode === 'device' ? 'var(--el-color-primary)' : ''" />
-          &nbsp; {{ t('cloudPhone.title') }}
-        </el-button>
-      </div>
       <!-- 操作按钮 -->
       <div class="sidebar-actions">
         <el-button text :icon="Plus" @click="addGroupRef?.init(groupingMode)"> {{ t('cloudPhone.addGroup') }}
         </el-button>
         <el-button text :icon="Plus" @click="addHostRef?.init()"> {{ t('host.addHost') }} </el-button>
+      </div>
+
+      <div class="sidebar-tree-controls">
+        <div class="active-only-control">
+          <span>{{ t('cloudPhone.activeDevicesOnly') }}</span>
+          <el-switch v-model="activeOnly" size="small" @change="handleActiveOnlyChange" />
+        </div>
+        <div class="tree-expand-actions">
+          <el-tooltip
+            :content="t(isAllTreeExpanded ? 'cloudPhone.collapseAll' : 'cloudPhone.expandAll')"
+            placement="top"
+          >
+            <el-button
+              text
+              circle
+              :icon="isAllTreeExpanded ? ArrowDownBold : ArrowRightBold"
+              @click="handleToggleExpandAll"
+            />
+          </el-tooltip>
+        </div>
       </div>
 
       <!-- 设备树 -->
@@ -80,9 +88,16 @@
                 <div class="node-label-tool" @click.stop v-if="data.type !== 'device'">
                   <template v-if="data.type === 'group'">
                     <el-icon class="tool-icon" size="14"
-                      :title="groupingMode === 'host' ? t('cloudPhone.addHostToGroup') : t('cloudPhone.addDeviceToGroup')"
-                      @click="moveGroupRef?.init(data.originalData as Group, groupingMode)">
+                      :title="groupingMode === 'host' ? t('cloudPhone.addHostToGroup') : t('cloudPhone.createDevice')"
+                      @click="groupingMode === 'host'
+                        ? moveGroupRef?.init(data.originalData as Group, 'host')
+                        : handleCreateCloud()">
                       <Plus />
+                    </el-icon>
+                    <el-icon v-if="groupingMode === 'device'" class="tool-icon" size="14"
+                      :title="t('cloudPhone.moveDeviceToGroup', { name: data.originalData.name })"
+                      @click="moveGroupRef?.init(data.originalData as Group, 'device')">
+                      <ArrowRight />
                     </el-icon>
                     <el-icon class="tool-icon" size="14" :title="t('cloudPhone.editGroup')"
                       @click="updateGroupRef?.init(data.originalData as Group)">
@@ -293,6 +308,8 @@ import {
   Search,
   Plus,
   Folder,
+  ArrowRightBold,
+  ArrowDownBold,
   MoreFilled,
   Iphone,
   VideoPlay,
@@ -300,6 +317,7 @@ import {
   Check,
   RefreshRight,
   ArrowDown,
+  ArrowRight,
   Filter,
   Connection
 } from '@element-plus/icons-vue'
@@ -446,6 +464,8 @@ const {
   searchText,
   isTreeDataLoaded,
   expandedKeys,
+  activeOnly,
+  visibleDeviceIds,
   hostIpMap,
   allHostsMap,
   loadTree,
@@ -454,7 +474,8 @@ const {
   getNodeStatusClass,
   formatTreeLabel,
   groupingMode,
-  setGroupingMode,
+  getVisibleExpandableKeys,
+  getAncestorKeys,
   getRunningCountByHostIp
 } = useCloudTree(() => onDataChangedHandler.value?.())
 
@@ -487,14 +508,88 @@ const {
   handleInvertSelection,
   handleCancelSelection,
   handleGridSelectionChange,
+  clearHiddenDevices,
   syncCheckedKeys
 } = useCloudSelection(treeRef, deviceFilter, deviceTypeFilter, viewMode, tableRef)
+
+const expandedKeysBeforeActiveOnly = ref<string[] | null>(null)
+const previousVisibleActiveDeviceIds = ref<Set<string>>(new Set())
+const isAllTreeExpanded = computed(() => {
+  const expandableKeys = getVisibleExpandableKeys()
+  return expandableKeys.length > 0 && expandableKeys.every((key) => expandedKeys.value.includes(key))
+})
+
+const applyExpandedKeys = (keys: Iterable<string>) => {
+  const nextKeys = Array.from(new Set(keys))
+  expandedKeys.value = nextKeys
+  treeRef.value?.setExpandedKeys(nextKeys)
+}
+
+const syncActiveOnlyTreeState = () => {
+  if (!activeOnly.value) return
+
+  const currentVisibleIds = new Set(visibleDeviceIds.value)
+  const newlyVisibleIds = Array.from(currentVisibleIds).filter(
+    (id) => !previousVisibleActiveDeviceIds.value.has(id)
+  )
+
+  clearHiddenDevices(currentVisibleIds)
+
+  if (newlyVisibleIds.length > 0) {
+    applyExpandedKeys([...expandedKeys.value, ...getAncestorKeys(newlyVisibleIds)])
+  }
+
+  previousVisibleActiveDeviceIds.value = currentVisibleIds
+}
+
+const handleActiveOnlyChange = (enabled: boolean) => {
+  if (enabled) {
+    expandedKeysBeforeActiveOnly.value = [...expandedKeys.value]
+    previousVisibleActiveDeviceIds.value = new Set()
+
+    nextTick(() => {
+      clearHiddenDevices(visibleDeviceIds.value)
+      applyExpandedKeys(getVisibleExpandableKeys())
+      previousVisibleActiveDeviceIds.value = new Set(visibleDeviceIds.value)
+      handleCheckChange()
+      syncCheckedKeys()
+    })
+    return
+  }
+
+  const restoredExpandedKeys = expandedKeysBeforeActiveOnly.value || []
+  expandedKeysBeforeActiveOnly.value = null
+  previousVisibleActiveDeviceIds.value = new Set()
+
+  nextTick(() => {
+    applyExpandedKeys(restoredExpandedKeys)
+    handleCheckChange()
+    syncCheckedKeys()
+  })
+}
+
+const handleExpandAll = () => {
+  applyExpandedKeys(getVisibleExpandableKeys())
+}
+
+const handleCollapseAll = () => {
+  applyExpandedKeys([])
+}
+
+const handleToggleExpandAll = () => {
+  if (isAllTreeExpanded.value) {
+    handleCollapseAll()
+  } else {
+    handleExpandAll()
+  }
+}
 
 // 连接回调：当 Tree 数据变更（如实时更新、删除）时触发
 // 1. handleCheckChange: 重新计算 tableData，确保表格显示正确
 // 2. syncCheckedKeys: 确保 Tree 内部选中状态与 checkedKeys 同步
 onDataChangedHandler.value = () => {
   nextTick(() => {
+    syncActiveOnlyTreeState()
     handleCheckChange()
     syncCheckedKeys()
   })
@@ -618,23 +713,6 @@ const executeGroupControl = () => {
 // 剩余逻辑 (UI交互)
 // ==========================================
 
-const handleGroupingModeChange = async (mode: 'host' | 'device') => {
-  if (groupingMode.value === mode) return
-
-  // 1. 清空搜索条件，防止残留
-  searchText.value = ''
-  onQueryChanged('')
-
-  await setGroupingMode(mode)
-  // 切换模式时：
-  // 1. 清空树勾选
-  treeRef.value?.setCheckedKeys([])
-  // 2. 触发检查逻辑，这将清空 tableData 并同步清空 selectedRows (因为数据源没了)
-  handleCheckChange()
-  // 3. 显式清空选中状态（双重保险）
-  handleCancelSelection()
-}
-
 // 监听筛选条件变化，重新触发过滤和表格更新
 watch(
   () => deviceFilter.value,
@@ -650,8 +728,13 @@ watch(
   }
 )
 
-const handleRefresh = () => {
-  loadTree()
+const handleRefresh = async () => {
+  await loadTree()
+  onDataChangedHandler.value?.()
+}
+
+const handleCreateCloud = () => {
+  createCloudRef.value?.init(Array.from(allHostsMap.values()))
 }
 
 const handleOpenGroupWindow = (device: Device) => {
@@ -980,19 +1063,6 @@ const columns = computed(() => [
   border-bottom: 1px solid var(--el-border-color);
 }
 
-.sidebar-tabs {
-  display: flex;
-  padding: 3px;
-  border-bottom: 1px solid var(--el-border-color);
-
-  .el-button {
-    flex: 1;
-    font-size: 13px;
-    margin-left: 0 !important;
-    border-radius: 0;
-  }
-}
-
 .sidebar-actions {
   display: flex;
   gap: 8px;
@@ -1003,6 +1073,44 @@ const columns = computed(() => [
 .sidebar-actions .el-button {
   flex: 1;
   font-size: 13px;
+}
+
+.sidebar-tree-controls {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: var(--el-fill-color-lighter);
+  border-bottom: 1px solid var(--el-border-color-light);
+}
+
+.active-only-control,
+.tree-expand-actions {
+  display: flex;
+  align-items: center;
+}
+
+.active-only-control {
+  gap: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+
+.tree-expand-actions {
+  gap: 2px;
+
+  :deep(.el-button) {
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
+    color: var(--el-text-color-secondary);
+
+    &:hover {
+      color: var(--el-color-primary);
+      background: var(--el-color-primary-light-9);
+    }
+  }
 }
 
 .sidebar-tree {

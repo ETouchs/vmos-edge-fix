@@ -1,5 +1,6 @@
-import type { Device } from '@shared/ipc/data.types'
+import type { Device, Proxy } from '@shared/ipc/data.types'
 import { API_CONFIG, buildApiUrl, request } from '@shared/api'
+import { buildProxyPayload } from './proxyPayload'
 
 export type ProxyOperationPhase =
   | 'closing_proxy'
@@ -14,6 +15,7 @@ export interface DeviceProxySnapshot {
   enabled: boolean
   healthy?: boolean
   engineType?: number
+  proxyConfig: Record<string, any>
 }
 
 type ProxyOperationLogLevel = 'info' | 'warn' | 'error'
@@ -287,6 +289,217 @@ export const setDeviceProxy = async (
 const isEnabledValue = (value: unknown) =>
   value === true || value === 'true' || value === 1 || value === '1'
 
+const normalizeProxyProtocol = (value: unknown) => {
+  const protocolMap: Record<string, Proxy['protocol']> = {
+    http: 'http',
+    https: 'https',
+    socks: 'socks5',
+    socks5: 'socks5',
+    vmess: 'vmess',
+    shadowsocks: 'ss',
+    ss: 'ss',
+    shadowsocksr: 'ssr',
+    ssr: 'ssr',
+    vless: 'vless'
+  }
+  return protocolMap[String(value || '').toLowerCase()]
+}
+
+const normalizeProxyHost = (value: unknown) =>
+  String(value || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+
+const getProxyIdentityHash = (proxy: Proxy) => {
+  const identity =
+    proxy.rawLink ||
+    `${proxy.protocol}://${proxy.username || ''}:${proxy.password || ''}@${proxy.host}:${proxy.port}`
+  let hash = 2166136261
+  for (let index = 0; index < identity.length; index++) {
+    hash ^= identity.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+const getProxyConfigCandidates = (config: Record<string, any>) => {
+  const nodes = Array.isArray(config.nodes) ? config.nodes : []
+  const exitNode = nodes.find((node) => node?.role === 'exit')
+  if (exitNode) return [exitNode, config]
+  if (nodes.length > 0) return [nodes[nodes.length - 1], config]
+  return [config]
+}
+
+const getProxyAddress = (config: Record<string, any>) => ({
+  hosts: [config.ip, config.host, config.server].map(normalizeProxyHost).filter(Boolean),
+  port: Number(config.port),
+  protocol: normalizeProxyProtocol(config.proxyName ?? config.protocol ?? config.proxyType),
+  account: config.account ?? config.username,
+  password: config.password
+})
+
+const findLocalProxyForConfig = (
+  config: Record<string, any>,
+  proxies: Proxy[]
+): Proxy | undefined => {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
+
+  if (config.proxyHash) {
+    const hashMatch = proxies.find(
+      (proxy) => getProxyIdentityHash(proxy) === String(config.proxyHash)
+    )
+    if (hashMatch) return hashMatch
+  }
+
+  const address = getProxyAddress(config)
+  if (address.hosts.length === 0 || !address.port) return undefined
+
+  return proxies.find((proxy) => {
+    const localHosts = [proxy.host, proxy.ip].map(normalizeProxyHost).filter(Boolean)
+    if (
+      !localHosts.some((host) => address.hosts.includes(host)) ||
+      Number(proxy.port) !== address.port
+    ) {
+      return false
+    }
+    if (address.protocol && proxy.protocol !== address.protocol) return false
+    if (address.account != null && String(proxy.username || '') !== String(address.account)) {
+      return false
+    }
+    if (address.password != null && String(proxy.password || '') !== String(address.password)) {
+      return false
+    }
+    return true
+  })
+}
+
+export interface LocalProxyChain {
+  exitProxy: Proxy
+  transferProxy?: Proxy
+}
+
+/**
+ * Resolve the complete proxy chain from proxy_get. The CBS response orders transfer nodes before
+ * the exit node; newer versions also mark the exit node with role=exit.
+ */
+export const findLocalProxyChainForSnapshot = (
+  snapshot: Pick<DeviceProxySnapshot, 'proxyConfig'>,
+  proxies: Proxy[]
+): LocalProxyChain | undefined => {
+  const config = snapshot.proxyConfig
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
+
+  const nodes = Array.isArray(config.nodes)
+    ? config.nodes.filter(
+        (node): node is Record<string, any> =>
+          Boolean(node) && typeof node === 'object' && !Array.isArray(node)
+      )
+    : []
+  const exitNodeIndex = nodes.findIndex((node) => node.role === 'exit')
+  const resolvedExitIndex = exitNodeIndex >= 0 ? exitNodeIndex : nodes.length - 1
+  const exitCandidates = getProxyConfigCandidates(config)
+  const exitProxy = exitCandidates
+    .map((candidate) => findLocalProxyForConfig(candidate, proxies))
+    .find(Boolean)
+  if (!exitProxy) return undefined
+
+  const transferConfigs = nodes.filter((_, index) => index !== resolvedExitIndex)
+  if (transferConfigs.length === 0) return { exitProxy }
+
+  // The current UI and request builder support one transfer agent. Refuse repair rather than
+  // silently dropping part of a longer chain.
+  if (transferConfigs.length !== 1) return undefined
+
+  const transferProxy = findLocalProxyForConfig(transferConfigs[0], proxies)
+  if (!transferProxy) return undefined
+
+  return { exitProxy, transferProxy }
+}
+
+/**
+ * Match proxy_get's current exit connection against the local proxy library.
+ * A proxy_get response is only an identity hint here; it is not used as a proxy_set body.
+ */
+export const findLocalProxyForSnapshot = (
+  snapshot: Pick<DeviceProxySnapshot, 'proxyConfig'>,
+  proxies: Proxy[]
+): Proxy | undefined => {
+  return findLocalProxyChainForSnapshot(snapshot, proxies)?.exitProxy
+}
+
+/**
+ * Build proxy_set from a proxy library connection. proxy_get is used only for engine/options,
+ * so stale runtime-only fields such as an empty dnsServers array are not sent back.
+ */
+export const buildProxySetParamsFromSnapshot = (
+  snapshot: Pick<DeviceProxySnapshot, 'proxyConfig' | 'engineType'>,
+  proxy: Proxy | undefined,
+  parseConfigFailedMessage: string,
+  transferProxy?: Proxy
+): Record<string, any> | undefined => {
+  if (!proxy) return undefined
+
+  const currentConfig = snapshot.proxyConfig
+  if (!currentConfig || typeof currentConfig !== 'object' || Array.isArray(currentConfig)) {
+    return undefined
+  }
+
+  const dnsOverProxyDisabled =
+    typeof currentConfig.dnsOverProxyDisabled === 'boolean'
+      ? !currentConfig.dnsOverProxyDisabled
+      : true
+  const udpDisabled =
+    typeof currentConfig.udpDisabled === 'boolean' ? !currentConfig.udpDisabled : true
+  const engineType = Number(snapshot.engineType ?? 0)
+  if (!Number.isFinite(engineType)) return undefined
+
+  let params: Record<string, any>
+  try {
+    params = buildProxyPayload(
+      {
+        id: proxy.id,
+        dnsOverProxyDisabled,
+        udpDisabled,
+        ipSimulatorDisabled: false,
+        isTransferAgent: Boolean(transferProxy),
+        transferAgentId: transferProxy?.id || '',
+        engineType
+      },
+      transferProxy ? [proxy, transferProxy] : [proxy],
+      parseConfigFailedMessage,
+      false
+    )
+  } catch {
+    return undefined
+  }
+
+  params.engineType = engineType
+
+  for (const field of ['bypassDomainList', 'bypassIpList', 'bypassPackageList']) {
+    if (Array.isArray(currentConfig[field])) params[field] = [...currentConfig[field]]
+  }
+
+  if (Array.isArray(currentConfig.dnsServers)) {
+    const dnsServers = currentConfig.dnsServers
+      .filter((server: unknown) => typeof server === 'string')
+      .map((server: string) => server.trim())
+      .filter(Boolean)
+    if (dnsServers.length) params.dnsServers = dnsServers
+    else delete params.dnsServers
+  }
+
+  if (
+    currentConfig.extraData &&
+    typeof currentConfig.extraData === 'object' &&
+    !Array.isArray(currentConfig.extraData)
+  ) {
+    params.extraData = { ...currentConfig.extraData, isRestart: false }
+  }
+
+  return params
+}
+
 export const getDeviceProxy = async (
   device: Device,
   signal?: AbortSignal
@@ -307,7 +520,8 @@ export const getDeviceProxy = async (
   return {
     enabled,
     healthy: typeof data?.healthy === 'boolean' ? data.healthy : undefined,
-    engineType: Number.isFinite(Number(data?.engineType)) ? Number(data.engineType) : undefined
+    engineType: Number.isFinite(Number(data?.engineType)) ? Number(data.engineType) : undefined,
+    proxyConfig: config
   }
 }
 

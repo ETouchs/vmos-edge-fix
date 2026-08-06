@@ -43,9 +43,7 @@
 
     <template #footer>
       <el-button @click="visible = false">{{ t('common.cancel') }}</el-button>
-      <el-button type="primary" :loading="loading" @click="handleMove">{{
-        t('common.confirm')
-      }}</el-button>
+      <el-button type="primary" :loading="loading" @click="handleMove">{{ t('cloudPhone.move') }}</el-button>
     </template>
   </VmosDialog>
 </template>
@@ -53,7 +51,7 @@
 <script setup lang="ts">
 import { ref, toRaw, computed } from 'vue'
 import { ipc } from '@renderer/core/ipc'
-import { DATA_EVENTS, Group, FlatData, DeviceState } from '@shared/ipc/data.types'
+import { DATA_EVENTS, Group, FlatData } from '@shared/ipc/data.types'
 import { ElForm, ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
@@ -146,21 +144,8 @@ const getData = async () => {
         })
         .map(({ id, label }) => ({ id, label }))
     } else {
-      const validHostIds = new Set(hosts.map((h) => h.id))
-      const validHostIps = new Set(hosts.map((h) => h.ip).filter((ip) => !!ip))
-
       candidates.value = devices
-        .filter((d) => {
-          // 过滤逻辑：如果设备离线 且 找不到对应主机，则视为脏数据隐藏
-          if (d.state === DeviceState.StateOffline) {
-            const hasValidHost =
-              (d.hostId && validHostIds.has(d.hostId)) || (d.host_ip && validHostIps.has(d.host_ip))
-            if (!hasValidHost) {
-              return false
-            }
-          }
-          return (d.groupId || 'device_default') !== form.value.groupId
-        })
+        .filter((d) => (d.groupId || 'device_default') !== form.value.groupId)
         .map((d) => {
           const groupLabel =
             groupMap.get(d.groupId || 'device_default') || t('cloudPhone.defaultGroup')

@@ -1,7 +1,7 @@
 <template>
   <vmos-dialog
     v-model="visible"
-    :title="t('cloudPhone.createDeviceTitle', { ip: host?.ip ? ` | ${host.ip}` : '' })"
+    :title="t('cloudPhone.createDeviceTitle')"
     width="650px"
     :show-close="!uploadLoading"
     class="create-cloud-dialog-instance"
@@ -17,6 +17,28 @@
         class="create-cloud-form"
         @submit.prevent
       >
+        <!-- Host Selection -->
+        <el-form-item
+          v-if="hostOptions.length > 1"
+          :label="t('cloudPhone.selectHost')"
+          prop="hostId"
+        >
+          <el-select
+            v-model="createCloudForm.hostId"
+            filterable
+            style="width: 100%"
+            :placeholder="t('cloudPhone.selectHost')"
+            @change="handleHostChange"
+          >
+            <el-option
+              v-for="item in hostOptions"
+              :key="item.id"
+              :label="getHostLabel(item)"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+
         <!-- Image Selection -->
         <el-form-item class="image-select-item" prop="image_repository">
           <template #label>
@@ -44,6 +66,58 @@
           />
         </el-form-item>
 
+        <!-- Name -->
+        <el-form-item :label="t('cloudPhone.deviceName')" prop="user_name">
+          <el-input
+            v-model="createCloudForm.user_name"
+            :placeholder="t('cloudPhone.deviceNamePlaceholder')"
+            maxlength="200"
+            show-word-limit
+            clearable
+          />
+        </el-form-item>
+
+        <!-- Count -->
+        <el-form-item :label="t('cloudPhone.deviceCount')" prop="count">
+          <div class="count-row">
+            <el-input-number
+              v-model="createCloudForm.count"
+              :min="1"
+              :max="12"
+              controls-position="right"
+              class="custom-input-number"
+            />
+            <span class="count-tip">{{ t('cloudPhone.maxCreateCount') }}</span>
+            <el-checkbox v-model="createCloudForm.bool_start" :label="t('cloudPhone.autoStart')" />
+          </div>
+        </el-form-item>
+
+        <!-- Preview -->
+        <div class="preview-section" v-if="createCloudForm.user_name">
+          <div>{{ t('cloudPhone.willCreate', { count: createCloudForm.count }) }}:</div>
+          <div class="preview-list">
+            <div v-for="i in createCloudForm.count" :key="i" class="preview-item">
+              {{ getPreviewName(i) }}
+            </div>
+          </div>
+        </div>
+
+        <el-collapse v-model="advancedCollapseNames" class="advanced-settings-collapse">
+          <el-collapse-item name="advanced">
+            <template #title="{ isActive }">
+              <span class="advanced-settings-title">
+                {{ isActive ? t('cloudPhone.collapseMore') : t('cloudPhone.expandMore') }}
+              </span>
+              <span
+                v-if="!isActive && advancedSettingsSummary"
+                class="advanced-settings-summary"
+                :title="advancedSettingsSummary"
+              >
+                {{ advancedSettingsSummary }}
+              </span>
+            </template>
+
+        <div class="advanced-settings">
         <!-- DNS -->
         <el-row :gutter="20">
           <el-col :span="12">
@@ -86,9 +160,11 @@
             :host-ip="host?.ip || ''"
             :android-version="currentAndroidVersion"
             host-adi-failure-policy="throw"
+            :exclude-wide-screen="!createCloudForm.supportWideScreen"
             brand-prop="brand"
             adi-prop="adiID"
             v-model:machine-mode="createCloudForm.machine_mode"
+            v-model:support-wide-screen="createCloudForm.supportWideScreen"
             v-model:brand="createCloudForm.brand"
             v-model:adi-id="createCloudForm.adiID"
             v-model:adi-name="createCloudForm.adi_name"
@@ -96,6 +172,8 @@
             @model-change="handleMachineModelChange"
           />
         </template>
+
+        </div>
 
         <!-- 分辨率选择（根据云机类型显示不同选项） -->
         <el-row :gutter="20" align="bottom">
@@ -161,6 +239,7 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <div class="advanced-settings">
         <el-row :gutter="20" align="bottom">
           <el-col :span="6">
             <el-form-item class="no-label-item">
@@ -352,41 +431,10 @@
           />
         </el-form-item>
 
-        <!-- Name -->
-        <el-form-item :label="t('cloudPhone.deviceName')" prop="user_name">
-          <el-input
-            v-model="createCloudForm.user_name"
-            :placeholder="t('cloudPhone.deviceNamePlaceholder')"
-            maxlength="200"
-            show-word-limit
-            clearable
-          />
-        </el-form-item>
-
-        <!-- Count -->
-        <el-form-item :label="t('cloudPhone.deviceCount')" prop="count">
-          <div class="count-row">
-            <el-input-number
-              v-model="createCloudForm.count"
-              :min="1"
-              :max="12"
-              controls-position="right"
-              class="custom-input-number"
-            />
-            <span class="count-tip">{{ t('cloudPhone.maxCreateCount') }}</span>
-            <el-checkbox v-model="createCloudForm.bool_start" :label="t('cloudPhone.autoStart')" />
-          </div>
-        </el-form-item>
-
-        <!-- Preview -->
-        <div class="preview-section" v-if="createCloudForm.user_name">
-          <div>{{ t('cloudPhone.willCreate', { count: createCloudForm.count }) }}:</div>
-          <div class="preview-list">
-            <div v-for="i in createCloudForm.count" :key="i" class="preview-item">
-              {{ getPreviewName(i) }}
-            </div>
-          </div>
         </div>
+
+          </el-collapse-item>
+        </el-collapse>
       </el-form>
     </div>
 
@@ -405,7 +453,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, watch, toRaw, onUnmounted, computed, nextTick } from 'vue'
-import { Host } from '@shared/ipc/data.types'
+import { DATA_EVENTS, type FlatData, type Host, HostState } from '@shared/ipc/data.types'
 import { ElMessage, ElLoading } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
 import { IMAGES_EVENTS } from '@shared/ipc/images.types'
@@ -413,7 +461,7 @@ import { Image } from '@shared/ipc/data.types'
 import { buildApiUrl, API_CONFIG } from '@shared/api/config'
 import { request } from '@shared/api/request'
 import { Adi, ADI_EVENTS } from '@shared/ipc/adi.types'
-import { ResolutionModel } from '@renderer/utils/constant'
+import { isWideScreenResolution, ResolutionModel } from '@renderer/utils/constant'
 import { getErrorMessage } from '@shared/api'
 import { useRouter } from 'vue-router'
 import { countries } from '../data/countries'
@@ -424,7 +472,7 @@ import { CONFIG_KEYS } from '@shared/constant'
 import axios from 'axios'
 import ImageSelect from './ImageSelect.vue'
 import MachineSettingsSelector from './MachineSettingsSelector.vue'
-import type { MachineModelChangePayload } from './machineSettings.types'
+import type { AdiWithUpload, MachineModelChangePayload } from './machineSettings.types'
 import store from 'store'
 import { useI18n } from 'vue-i18n'
 import { useLocale } from '@renderer/hooks/useLocale'
@@ -438,6 +486,8 @@ const CREATE_CLOUD_FORM_KEY = 'createCloudForm'
 const router = useRouter()
 
 const host = ref<Host>()
+const hostOptions = ref<Host[]>([])
+const advancedCollapseNames = ref<string[]>([])
 
 const visible = ref(false)
 const formRef = ref()
@@ -503,17 +553,19 @@ const defaultData = () => {
   const defaultDns = getDefaultDns()
 
   return {
+    hostId: '',
     // 品牌机型相关（仅虚拟机使用）
     adiID: '',
     adi_name: '',
     adi_pass: '',
     brand: '',
     machine_mode: 'random',
+    supportWideScreen: false,
     // GMS和网络配置
-    enableGms: false,
+    enableGms: true,
     enableGmsAutoUpdate: false,
     bool_macvlan: false,
-    bool_start: false,
+    bool_start: true,
     // 基础配置
     count: 1,
     dns: defaultDns,
@@ -546,6 +598,7 @@ const defaultData = () => {
 const createCloudForm = reactive<any>(defaultData())
 
 const rules = computed(() => ({
+  hostId: [{ required: true, message: t('cloudPhone.selectHost'), trigger: 'change' }],
   user_name: [
     { required: true, message: t('cloudPhone.deviceNamePlaceholder'), trigger: 'blur' },
     { min: 2, message: t('cloudPhone.deviceNameMinLength'), trigger: 'blur' },
@@ -656,6 +709,98 @@ const filteredLanguages = computed(() => {
   const seen = new Set<string>()
   return languages.filter((item) => !seen.has(item.languageCode) && seen.add(item.languageCode))
 })
+
+const advancedSettingsSummary = computed(() => {
+  const summary: string[] = []
+  const dnsType = dnsTypeOptions.value.find((item) => item.value === createCloudForm.dnsType)
+  const dnsValue =
+    createCloudForm.dnsType === 'custom'
+      ? createCloudForm.dns || t('cloudPhone.advancedSummary.unset')
+      : [dnsType?.label, createCloudForm.dns].filter(Boolean).join(' ') ||
+        t('cloudPhone.advancedSummary.unset')
+
+  summary.push(t('cloudPhone.advancedSummary.dns', { value: dnsValue }))
+
+  const isRealDevice = createCloudForm.device_type === 'real'
+  const deviceType = isRealDevice ? t('cloudPhone.realDevice') : t('cloudPhone.virtualDevice')
+  summary.push(t('cloudPhone.advancedSummary.deviceType', { value: deviceType }))
+
+  if (isRealDevice) {
+    const selectedModel = machineSelectorRef.value?.getSelectedModel()
+    const modelValue =
+      createCloudForm.machine_mode === 'random'
+        ? t('cloudPhone.random')
+        : selectedModel?.model_name ||
+          selectedModel?.model ||
+          createCloudForm.adi_name ||
+          createCloudForm.adiID ||
+          t('cloudPhone.advancedSummary.unset')
+    summary.push(t('cloudPhone.advancedSummary.model', { value: modelValue }))
+  }
+
+  const resolutionValue =
+    createCloudForm.resolutionStr === 'custom'
+      ? createCloudForm.customResolution || t('cloudPhone.customResolution')
+      : createCloudForm.resolutionStr || t('cloudPhone.advancedSummary.unset')
+  summary.push(t('cloudPhone.advancedSummary.resolution', { value: resolutionValue }))
+  summary.push(t('cloudPhone.advancedSummary.fps', { value: createCloudForm.fps }))
+
+  const enabled = t('cloudPhone.advancedSummary.enabled')
+  const disabled = t('cloudPhone.advancedSummary.disabled')
+  const gmsValue = createCloudForm.enableGms
+    ? createCloudForm.enableGmsAutoUpdate
+      ? `${enabled} / ${t('cloudPhone.gmsAutoUpdate')}`
+      : enabled
+    : disabled
+  summary.push(t('cloudPhone.advancedSummary.gms', { value: gmsValue }))
+
+  const selectedCountry = countries.find((item) => item.countryCode === createCloudForm.country)
+  const selectedLanguage = filteredLanguages.value.find(
+    (item) => item.languageCode === createCloudForm.locale
+  )
+  const locationValue = createCloudForm.bool_language_country_timezone
+    ? [
+        selectedCountry
+          ? `${isZhCN.value ? selectedCountry.countryName : selectedCountry.countryNameEnglish} (${selectedCountry.countryCode})`
+          : createCloudForm.country,
+        createCloudForm.timezone,
+        selectedLanguage
+          ? isZhCN.value
+            ? selectedLanguage.displayText
+            : selectedLanguage.displayTextEnglish
+          : createCloudForm.locale
+      ]
+        .filter(Boolean)
+        .join(' / ') || t('cloudPhone.advancedSummary.unset')
+    : disabled
+  summary.push(t('cloudPhone.advancedSummary.location', { value: locationValue }))
+
+  const lanIpValue = createCloudForm.bool_macvlan
+    ? createCloudForm.macvlan_start_ip
+      ? `${enabled} (${createCloudForm.macvlan_start_ip})`
+      : enabled
+    : disabled
+  summary.push(t('cloudPhone.advancedSummary.lanIp', { value: lanIpValue }))
+
+  const customPropertiesValue = createCloudForm.bool_custom_properties
+    ? createCloudForm.userProp
+      ? t('cloudPhone.advancedSummary.configured')
+      : enabled
+    : disabled
+  summary.push(t('cloudPhone.advancedSummary.customProperties', { value: customPropertiesValue }))
+
+  if (isRealDevice) {
+    const customCertValue = createCloudForm.bool_custom_cert
+      ? createCloudForm.cert_hash
+        ? t('cloudPhone.advancedSummary.configured')
+        : enabled
+      : disabled
+    summary.push(t('cloudPhone.advancedSummary.customCert', { value: customCertValue }))
+  }
+
+  return summary.join(' · ')
+})
+
 /**
  * 监听DNS类型变化，自动填充DNS地址
  */
@@ -823,6 +968,19 @@ const getHostNetworkConfig = async () => {
     })
 }
 
+const getHostLabel = (item: Host) => {
+  if (item.name && item.ip) return `${item.name} (${item.ip})`
+  return item.ip || item.name || item.id
+}
+
+const handleHostChange = (hostId: string) => {
+  const selectedHost = hostOptions.value.find((item) => item.id === hostId)
+  host.value = selectedHost
+  if (selectedHost) {
+    getHostNetworkConfig()
+  }
+}
+
 // 暴露当前选中的 Android 版本，供父组件获取品牌列表使用
 const currentAndroidVersion = ref('')
 
@@ -848,6 +1006,45 @@ const handleResolutionChange = (value: string) => {
   }
 }
 
+const getResolutionPayload = (targetAdi: AdiWithUpload | null) => {
+  let resolutionStr = createCloudForm.resolutionStr
+  let customResolution = createCloudForm.customResolution
+  let resolutionValue = resolutionStr
+
+  if (resolutionStr === 'custom') {
+    if (!customResolution) {
+      throw new Error(t('cloudPhone.enterCustomResolution'))
+    }
+    resolutionValue = customResolution
+  }
+
+  // 防止恢复上次创建记录时，把宽屏分辨率带到当前非宽屏机型上。
+  if (
+    createCloudForm.device_type === 'real' &&
+    isWideScreenResolution(resolutionValue) &&
+    targetAdi?.layout &&
+    !isWideScreenResolution(targetAdi.layout)
+  ) {
+    resolutionValue = targetAdi.layout
+    resolutionStr = targetAdi.layout
+    customResolution = ''
+  }
+
+  const [width, height, dpi] = (resolutionValue || '').split('x').map((v) => Number(v))
+
+  if (![width, height, dpi].every(Number.isFinite)) {
+    throw new Error(t('cloudPhone.resolutionFormatError'))
+  }
+
+  return {
+    resolutionStr,
+    customResolution,
+    width,
+    height,
+    dpi
+  }
+}
+
 /**
  * 更新ADI分辨率选项（根据选中的品牌）
  * 每个品牌只有一个ADI分辨率（所有机型共享）
@@ -868,8 +1065,21 @@ const updateAdiResolutionOptions = (model: any) => {
 }
 
 // Methods
-const init = (row: Host) => {
-  host.value = row
+const init = async (rows: Host[] | Host = []) => {
+  const initialHosts = Array.isArray(rows) ? rows : [rows]
+  if (initialHosts.length > 0) {
+    hostOptions.value = initialHosts.filter((item) => item.status === HostState.Online)
+  } else {
+    const res = await ipc.invoke<FlatData>(DATA_EVENTS.GET_FLAT_DATA)
+    hostOptions.value =
+      res.success && res.data
+        ? res.data.hosts.filter((item) => item.status === HostState.Online)
+        : []
+  }
+
+  const firstHost = hostOptions.value[0]
+  host.value = firstHost
+  createCloudForm.hostId = firstHost?.id || ''
 
   const lastCreateCloudForm = store.get(CREATE_CLOUD_FORM_KEY)
 
@@ -900,8 +1110,19 @@ const init = (row: Host) => {
     if (lastCreateCloudForm.bool_language_country_timezone) {
       obtainExportInformation()
     }
+
+    const savedResolution =
+      createCloudForm.resolutionStr === 'custom'
+        ? createCloudForm.customResolution
+        : createCloudForm.resolutionStr
+    if (createCloudForm.device_type === 'real' && isWideScreenResolution(savedResolution)) {
+      createCloudForm.resolutionStr = ''
+      createCloudForm.customResolution = ''
+    }
   }
-  getHostNetworkConfig()
+  if (host.value) {
+    getHostNetworkConfig()
+  }
 
   visible.value = true
 }
@@ -914,6 +1135,9 @@ const handleClose = () => {
   }
   adiResolutionOptions.value = []
   currentAndroidVersion.value = ''
+  host.value = undefined
+  hostOptions.value = []
+  advancedCollapseNames.value = []
   formRef.value?.resetFields?.()
 }
 
@@ -983,22 +1207,7 @@ const handleSubmit = async () => {
     }
 
     // 4️⃣ 解析分辨率（支持固定分辨率、ADI分辨率和自定义分辨率）
-    let resolutionStr = createCloudForm.resolutionStr
-
-    // 如果选择自定义，使用自定义分辨率输入
-    if (resolutionStr === 'custom') {
-      if (!createCloudForm.customResolution) {
-        throw new Error(t('cloudPhone.enterCustomResolution'))
-      }
-      resolutionStr = createCloudForm.customResolution
-    }
-
-    // 解析分辨率格式：宽度x高度xDPI
-    const [width, height, dpi] = (resolutionStr || '').split('x').map((v) => Number(v))
-
-    if (![width, height, dpi].every(Number.isFinite)) {
-      throw new Error(t('cloudPhone.resolutionFormatError'))
-    }
+    const resolutionPayload = getResolutionPayload(assignedAdis[0] ?? null)
 
     loadingInstance?.setText(t('cloudPhone.creating'))
 
@@ -1030,17 +1239,17 @@ const handleSubmit = async () => {
       country: createCloudForm.country,
       bool_language_country_timezone: createCloudForm.bool_language_country_timezone,
       bool_custom_cert: createCloudForm.bool_custom_cert,
-      resolutionStr: createCloudForm.resolutionStr,
-      customResolution: createCloudForm.customResolution,
+      resolutionStr: resolutionPayload.resolutionStr,
+      customResolution: resolutionPayload.customResolution,
       dnsType: createCloudForm.dnsType,
       fps: createCloudForm.fps,
       bool_custom_properties: createCloudForm.bool_custom_properties,
       userProp: createCloudForm.userProp ? JSON.stringify(createCloudForm.userProp) : '',
       // 分辨率配置
       resolution: {
-        width,
-        height,
-        dpi,
+        width: resolutionPayload.width,
+        height: resolutionPayload.height,
+        dpi: resolutionPayload.dpi,
         fps: createCloudForm.fps
       }
     }
@@ -1071,16 +1280,28 @@ const handleSubmit = async () => {
     const createUrl = buildApiUrl(host.value?.ip || '', API_CONFIG.PATHS.CREATE_CLOUD_PHONE)
 
     if (isRandomBatch) {
-      const itemSubmitDataList = assignedAdis.map((targetAdi, index) => ({
-        ...submitData,
-        count: 1,
-        user_name: getPreviewName(index + 1),
-        adiName: targetAdi.name,
-        adiPass: targetAdi.pwd,
-        macvlan_start_ip: createCloudForm.bool_macvlan
-          ? addIpv4Offset(createCloudForm.macvlan_start_ip, index)
-          : submitData.macvlan_start_ip
-      }))
+      const itemSubmitDataList = assignedAdis.map((targetAdi, index) => {
+        const itemResolution = getResolutionPayload(targetAdi)
+
+        return {
+          ...submitData,
+          count: 1,
+          user_name: getPreviewName(index + 1),
+          adiName: targetAdi.name,
+          adiPass: targetAdi.pwd,
+          resolutionStr: itemResolution.resolutionStr,
+          customResolution: itemResolution.customResolution,
+          resolution: {
+            width: itemResolution.width,
+            height: itemResolution.height,
+            dpi: itemResolution.dpi,
+            fps: createCloudForm.fps
+          },
+          macvlan_start_ip: createCloudForm.bool_macvlan
+            ? addIpv4Offset(createCloudForm.macvlan_start_ip, index)
+            : submitData.macvlan_start_ip
+        }
+      })
 
       for (const itemSubmitData of itemSubmitDataList) {
         await request.post(createUrl, itemSubmitData, {
@@ -1217,6 +1438,43 @@ defineExpose({
 
 .manage-link {
   font-size: 12px;
+}
+
+.advanced-settings {
+  width: 100%;
+}
+
+.advanced-settings-collapse {
+  margin-top: 12px;
+
+  :deep(.el-collapse-item__header) {
+    min-width: 0;
+  }
+
+  :deep(.el-collapse-item__title) {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+}
+
+.advanced-settings-title {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.advanced-settings-summary {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  font-weight: normal;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .section-title {

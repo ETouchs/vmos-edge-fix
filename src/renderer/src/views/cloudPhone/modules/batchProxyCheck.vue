@@ -93,16 +93,28 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CircleCloseFilled, Loading, SuccessFilled } from '@element-plus/icons-vue'
-import type { Device } from '@shared/ipc/data.types'
+import type { Device, Proxy } from '@shared/ipc/data.types'
 import { API_CONFIG, buildApiUrl, getErrorMessage } from '@shared/api'
+import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
+import { ipc } from '@renderer/core/ipc'
 import { RequestQueue, type RequestTask } from '@renderer/utils/requestQueue'
 import { useI18n } from 'vue-i18n'
-import { getDeviceProxy, type DeviceProxySnapshot } from '../utils/proxyDeviceApi'
+import {
+  buildProxySetParamsFromSnapshot,
+  findLocalProxyChainForSnapshot,
+  getDeviceProxy,
+  replaceDeviceProxy,
+  type DeviceProxySnapshot
+} from '../utils/proxyDeviceApi'
 import { checkGoogleConnectivity } from '../utils/googleConnectivity'
 
 const { t } = useI18n()
 
-type ProxyCheckPhase = 'checking_proxy' | 'checking_google'
+type ProxyCheckPhase =
+  | 'checking_proxy'
+  | 'checking_google'
+  | 'repairing_proxy'
+  | 'rechecking_google'
 type CheckState = 'pass' | 'fail' | 'skip' | 'unknown'
 
 interface CheckItem {
@@ -123,6 +135,7 @@ interface ProxyCheckTaskData {
 
 const visible = ref(false)
 const devices = ref<Device[]>([])
+const localProxies = ref<Proxy[]>([])
 const taskList = ref<RequestTask[]>([])
 const activeNames = ref<number[]>([])
 const isProcessing = ref(false)
@@ -168,7 +181,9 @@ queue.on('finish', () => {
 
 const phaseLabels: Record<ProxyCheckPhase, string> = {
   checking_proxy: 'cloudPhone.proxyCheckPhaseProxy',
-  checking_google: 'cloudPhone.proxyCheckPhaseGoogle'
+  checking_google: 'cloudPhone.proxyCheckPhaseGoogle',
+  repairing_proxy: 'cloudPhone.proxyCheckPhaseRepair',
+  rechecking_google: 'cloudPhone.proxyCheckPhaseRecheckGoogle'
 }
 
 const updateTaskPhase = (task: RequestTask, phase: ProxyCheckPhase) => {
@@ -188,7 +203,8 @@ const createTaskData = (
   snapshot: DeviceProxySnapshot | undefined,
   googleConnected: boolean | undefined,
   googleError: string | undefined,
-  proxyError?: string
+  proxyError?: string,
+  repairError?: string
 ): ProxyCheckTaskData => {
   if (!snapshot) {
     return {
@@ -216,6 +232,7 @@ const createTaskData = (
     snapshot.healthy === undefined
       ? undefined
       : `${t('cloudPhone.proxyCheckHealth')}: ${snapshot.healthy ? 'true' : 'false'}`
+  const googleFailureMessage = [repairError, googleError].filter(Boolean).join('；') || undefined
 
   return {
     hasIssue: !snapshot.enabled || googleConnected !== true,
@@ -238,7 +255,7 @@ const createTaskData = (
           : googleConnected
             ? t('cloudPhone.googleConnectivitySuccess')
             : t('cloudPhone.googleConnectivityFailed'),
-        !snapshot.enabled ? t('cloudPhone.proxyCheckSkippedNoProxy') : googleError
+        !snapshot.enabled ? t('cloudPhone.proxyCheckSkippedNoProxy') : googleFailureMessage
       )
     }
   }
@@ -264,16 +281,79 @@ const runDeviceCheck = async (task: RequestTask): Promise<ProxyCheckTaskData> =>
 
   updateTaskPhase(task, 'checking_google')
   const googleResult = await checkGoogleConnectivity(device, task.controller.signal)
-  return createTaskData(snapshot, googleResult.connected, googleResult.error)
+  if (googleResult.connected) {
+    return createTaskData(snapshot, googleResult.connected, googleResult.error)
+  }
+
+  const localProxyChain = findLocalProxyChainForSnapshot(snapshot, localProxies.value)
+  if (!localProxyChain) {
+    return createTaskData(
+      snapshot,
+      googleResult.connected,
+      googleResult.error,
+      undefined,
+      t('cloudPhone.proxyCheckRepairProxyNotFound')
+    )
+  }
+
+  const resetParams = buildProxySetParamsFromSnapshot(
+    snapshot,
+    localProxyChain.exitProxy,
+    t('proxy.parseConfigFailed'),
+    localProxyChain.transferProxy
+  )
+  if (!resetParams) {
+    return createTaskData(
+      snapshot,
+      googleResult.connected,
+      googleResult.error,
+      undefined,
+      t('cloudPhone.proxyCheckRepairConfigUnavailable')
+    )
+  }
+
+  updateTaskPhase(task, 'repairing_proxy')
+  try {
+    await replaceDeviceProxy(device, resetParams, task.controller.signal, () =>
+      updateTaskPhase(task, 'repairing_proxy')
+    )
+
+    updateTaskPhase(task, 'rechecking_google')
+    const repairedSnapshot = await getDeviceProxy(device, task.controller.signal)
+    const repairedGoogleResult = await checkGoogleConnectivity(device, task.controller.signal)
+    return createTaskData(
+      repairedSnapshot,
+      repairedGoogleResult.connected,
+      repairedGoogleResult.error
+    )
+  } catch (error) {
+    return createTaskData(
+      snapshot,
+      false,
+      googleResult.error,
+      undefined,
+      `${t('cloudPhone.proxyCheckRepairFailed')}: ${getErrorMessage(error)}`
+    )
+  }
 }
 
-const startCheck = () => {
+const loadLocalProxies = async () => {
+  try {
+    const response = await ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES)
+    localProxies.value = response.success ? response.data || [] : []
+  } catch {
+    localProxies.value = []
+  }
+}
+
+const startCheck = async () => {
   if (isProcessing.value || !devices.value.length) return
 
   queue.clearAllTasks()
   taskList.value = []
   activeNames.value = []
   isProcessing.value = true
+  await loadLocalProxies()
 
   devices.value.forEach((device) => {
     queue.add({
@@ -343,6 +423,7 @@ const handleClose = () => {
   taskList.value = []
   activeNames.value = []
   devices.value = []
+  localProxies.value = []
 }
 
 const init = (targetDevices: Device[]) => {

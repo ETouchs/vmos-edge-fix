@@ -174,6 +174,24 @@ export function useCloudSelection(
     syncManualDeselectedIds(idSet)
   }
 
+  const clearHiddenDevices = (visibleDeviceIds: Iterable<string>) => {
+    const visibleIdSet = new Set(visibleDeviceIds)
+    const remainingCheckedIds = Array.from(checkedDeviceIds.value).filter((id) =>
+      visibleIdSet.has(id)
+    )
+
+    if (remainingCheckedIds.length === checkedDeviceIds.value.size) return
+
+    checkedDeviceIds.value = new Set(remainingCheckedIds)
+    manuallyDeselectedIds.value = new Set(
+      Array.from(manuallyDeselectedIds.value).filter((id) => visibleIdSet.has(id))
+    )
+    selectedRows.value = selectedRows.value.filter((device) => visibleIdSet.has(device.id))
+
+    treeRef.value?.setCheckedKeys(remainingCheckedIds)
+    checkedKeys.value = remainingCheckedIds
+  }
+
   return {
     tableData,
     selectedRows,
@@ -188,6 +206,7 @@ export function useCloudSelection(
     handleInvertSelection,
     handleCancelSelection,
     handleGridSelectionChange,
+    clearHiddenDevices,
     syncCheckedKeys
   }
 }

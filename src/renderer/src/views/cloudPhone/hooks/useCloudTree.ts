@@ -12,6 +12,21 @@ import {
   DeviceState
 } from '@shared/ipc/data.types'
 
+const activeDeviceStates = new Set<string>([
+  DeviceState.StateCreating,
+  DeviceState.StateStarting,
+  DeviceState.StateRunning,
+  DeviceState.StateStopping,
+  DeviceState.StateDeleting,
+  DeviceState.StateUpgrading,
+  DeviceState.StateRebooting,
+  DeviceState.StateRebuilding,
+  DeviceState.StateRenewing,
+  DeviceState.StatePendingBackup,
+  DeviceState.StateBackingUp,
+  DeviceState.StateDownloading
+])
+
 export interface TreeNode {
   id: string
   type: 'group' | 'host' | 'device'
@@ -33,7 +48,8 @@ export function useCloudTree(onDataChanged?: () => void) {
   const isTreeDataLoaded = ref(false)
   const expandedKeys = ref<string[]>([])
   const searchText = ref('')
-  const groupingMode = ref<'host' | 'device'>(store.get('groupingMode') || 'host')
+  const groupingMode = ref<'host' | 'device'>('device')
+  const activeOnly = ref(false)
 
   watch(
     () => groupingMode.value,
@@ -107,13 +123,68 @@ export function useCloudTree(onDataChanged?: () => void) {
     return labelMatches
   }
 
+  const isActiveDevice = (device: Device) => activeDeviceStates.has(device.state || '')
+
+  const projectActiveTree = (nodes: TreeNode[], parent?: TreeNode): TreeNode[] => {
+    return nodes.flatMap((node) => {
+      if (node.type === 'device') {
+        return isActiveDevice(node.originalData as Device) ? [{ ...node, parent }] : []
+      }
+
+      const projectedNode: TreeNode = { ...node, parent, children: [] }
+      projectedNode.children = projectActiveTree(node.children || [], projectedNode)
+      return projectedNode.children.length > 0 ? [projectedNode] : []
+    })
+  }
+
+  const collectVisibleDeviceIds = (nodes: TreeNode[], ids: string[] = []) => {
+    nodes.forEach((node) => {
+      if (node.type === 'device') {
+        ids.push((node.originalData as Device).id)
+        return
+      }
+      if (node.children) {
+        collectVisibleDeviceIds(node.children, ids)
+      }
+    })
+    return ids
+  }
+
+  const getVisibleExpandableKeys = () => {
+    const keys: string[] = []
+    const collect = (nodes: TreeNode[]) => {
+      nodes.forEach((node) => {
+        if (node.children?.length) {
+          keys.push(node.id)
+          collect(node.children)
+        }
+      })
+    }
+
+    collect(displayTreeData.value)
+    return keys
+  }
+
+  const getAncestorKeys = (deviceIds: Iterable<string>) => {
+    const keys = new Set<string>()
+    for (const id of deviceIds) {
+      let parent = nodeMap.get(id)?.parent
+      while (parent) {
+        keys.add(parent.id)
+        parent = parent.parent
+      }
+    }
+    return Array.from(keys)
+  }
+
   /**
-   * 过滤后的展示数据
-   * 直接返回 treeData，不再根据状态筛选树节点
+   * 过滤后的展示数据。筛选只生成展示树，不修改原始树或映射表。
    */
   const displayTreeData = computed(() => {
-    return treeData.value
+    return activeOnly.value ? projectActiveTree(treeData.value) : treeData.value
   })
+
+  const visibleDeviceIds = computed(() => collectVisibleDeviceIds(displayTreeData.value))
 
   // 数据构建逻辑
   /**
@@ -896,6 +967,8 @@ export function useCloudTree(onDataChanged?: () => void) {
     searchText,
     isTreeDataLoaded,
     expandedKeys,
+    activeOnly,
+    visibleDeviceIds,
     nodeMap,
     hostIpMap,
     hostIdMap,
@@ -903,6 +976,8 @@ export function useCloudTree(onDataChanged?: () => void) {
     loadTree,
     onQueryChanged,
     filterMethod,
+    getVisibleExpandableKeys,
+    getAncestorKeys,
     getNodeStatusClass,
     formatTreeLabel,
     deleteNode, // Exported for useCloudSelection if needed for cleanup

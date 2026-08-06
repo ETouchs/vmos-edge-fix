@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { Device } from '@shared/ipc/data.types'
+import type { Device, Proxy } from '@shared/ipc/data.types'
 
 const apiMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -11,6 +11,7 @@ vi.mock('@shared/api', () => ({
     PATHS: {
       CLOSE_PROXY: '/android_api/v1/proxy_stop',
       SET_PROXY: '/android_api/v1/proxy_set',
+      GET_CLOUD_PHONE_PROXY: '/android_api/v1/proxy_get',
       GET_DB: '/container_api/v1/get_db',
       GET_ROM_STATUS: '/container_api/v1/rom_status'
     }
@@ -20,6 +21,10 @@ vi.mock('@shared/api', () => ({
 }))
 
 import {
+  buildProxySetParamsFromSnapshot,
+  findLocalProxyChainForSnapshot,
+  findLocalProxyForSnapshot,
+  getDeviceProxy,
   replaceDeviceProxy,
   restartAndReapplyDeviceProxy,
   waitForDeviceRunning,
@@ -86,6 +91,162 @@ describe('proxyDeviceApi', () => {
     expect(findLogDetails(infoSpy.mock.calls, 'proxy_set_succeeded')).toEqual(
       expect.objectContaining({ deviceId: device.db_id, durationMs: expect.any(Number) })
     )
+  })
+
+  test('matches proxy_get with the local proxy and builds a valid proxy_set body', async () => {
+    const proxyConfig = {
+      enabled: true,
+      healthy: true,
+      ip: 'proxy.example.com',
+      port: 1080,
+      proxyType: 'proxy',
+      proxyName: 'socks5',
+      account: 'proxy-user',
+      password: 'proxy-password',
+      dnsOverProxyDisabled: false,
+      udpDisabled: true,
+      dnsServers: [] as string[],
+      bypassDomainList: ['localhost'],
+      bypassIpList: [],
+      bypassPackageList: [],
+      nodes: [
+        {
+          ip: 'proxy.example.com',
+          port: 1080,
+          role: 'exit',
+          proxyName: 'socks5',
+          account: 'proxy-user',
+          password: 'proxy-password'
+        }
+      ],
+      extraData: { enabled: true, isRestart: true, country: 'US' }
+    }
+    const localProxy = {
+      id: 'proxy-1',
+      protocol: 'socks5',
+      host: 'proxy.example.com',
+      port: 1080,
+      username: 'proxy-user',
+      password: 'proxy-password'
+    } as Proxy
+    apiMocks.get.mockResolvedValueOnce({
+      data: { engineType: 1, healthy: true, proxy_config: proxyConfig }
+    })
+
+    const snapshot = await getDeviceProxy(device)
+    const matchedProxy = findLocalProxyForSnapshot(snapshot, [localProxy])
+    const params = buildProxySetParamsFromSnapshot(snapshot, matchedProxy, 'parse failed')
+
+    expect(snapshot.proxyConfig).toBe(proxyConfig)
+    expect(matchedProxy).toBe(localProxy)
+    expect(params).toMatchObject({
+      engineType: 1,
+      ip: proxyConfig.ip,
+      port: proxyConfig.port,
+      proxyType: proxyConfig.proxyType,
+      proxyName: proxyConfig.proxyName,
+      account: localProxy.username,
+      password: localProxy.password,
+      dnsOverProxyDisabled: proxyConfig.dnsOverProxyDisabled,
+      udpDisabled: proxyConfig.udpDisabled,
+      bypassDomainList: proxyConfig.bypassDomainList,
+      nodes: [expect.objectContaining({ ip: localProxy.host, port: localProxy.port })]
+    })
+    expect(params).not.toHaveProperty('dnsServers')
+    expect(params?.extraData).toEqual({ ...proxyConfig.extraData, isRestart: false })
+
+    proxyConfig.dnsServers = ['1.1.1.1', '']
+    const paramsWithDns = buildProxySetParamsFromSnapshot(snapshot, localProxy, 'parse failed')
+    expect(paramsWithDns?.dnsServers).toEqual(['1.1.1.1'])
+  })
+
+  test('does not prepare a proxy_set body when the local proxy is not found', async () => {
+    const snapshot = {
+      enabled: true,
+      proxyConfig: { ip: 'missing.example.com', port: 1080, proxyName: 'socks5' }
+    }
+
+    expect(findLocalProxyForSnapshot(snapshot, [])).toBeUndefined()
+    expect(buildProxySetParamsFromSnapshot(snapshot, undefined, 'parse failed')).toBeUndefined()
+  })
+
+  test('preserves the transfer node when rebuilding a chained proxy', () => {
+    const transferProxy = {
+      id: 'transfer-proxy',
+      protocol: 'socks5',
+      host: 'transfer.example.com',
+      port: 1080,
+      username: 'transfer-user',
+      password: 'transfer-password'
+    } as Proxy
+    const exitProxy = {
+      id: 'exit-proxy',
+      protocol: 'socks5',
+      host: 'exit.example.com',
+      port: 1081,
+      username: 'exit-user',
+      password: 'exit-password'
+    } as Proxy
+    const snapshot = {
+      enabled: true,
+      engineType: 1,
+      proxyConfig: {
+        ip: exitProxy.host,
+        port: exitProxy.port,
+        proxyName: exitProxy.protocol,
+        nodes: [
+          {
+            ip: transferProxy.host,
+            port: transferProxy.port,
+            proxyName: transferProxy.protocol,
+            account: transferProxy.username,
+            password: transferProxy.password
+          },
+          {
+            role: 'exit',
+            ip: exitProxy.host,
+            port: exitProxy.port,
+            proxyName: exitProxy.protocol,
+            account: exitProxy.username,
+            password: exitProxy.password
+          }
+        ]
+      }
+    }
+
+    const chain = findLocalProxyChainForSnapshot(snapshot, [exitProxy, transferProxy])
+    const params = buildProxySetParamsFromSnapshot(
+      snapshot,
+      chain?.exitProxy,
+      'parse failed',
+      chain?.transferProxy
+    )
+
+    expect(chain).toEqual({ exitProxy, transferProxy })
+    expect(params?.nodes).toEqual([
+      expect.objectContaining({ ip: transferProxy.host, port: transferProxy.port }),
+      expect.objectContaining({ ip: exitProxy.host, port: exitProxy.port })
+    ])
+  })
+
+  test('does not repair a chained proxy when the transfer node cannot be restored', () => {
+    const exitProxy = {
+      id: 'exit-proxy',
+      protocol: 'socks5',
+      host: 'exit.example.com',
+      port: 1081
+    } as Proxy
+    const snapshot = {
+      enabled: true,
+      proxyConfig: {
+        nodes: [
+          { ip: 'missing-transfer.example.com', port: 1080, proxyName: 'socks5' },
+          { role: 'exit', ip: exitProxy.host, port: exitProxy.port, proxyName: 'socks5' }
+        ]
+      }
+    }
+
+    expect(findLocalProxyChainForSnapshot(snapshot, [exitProxy])).toBeUndefined()
   })
 
   test('clears the runtime before restart and reapplies the full config afterwards', async () => {

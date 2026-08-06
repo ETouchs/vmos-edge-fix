@@ -2,10 +2,15 @@
   <div class="machine-settings-selector">
     <div v-if="showTitle" class="section-title">{{ t('cloudPhone.machineSettings') }}</div>
     <el-form-item>
-      <el-radio-group v-model="machineMode">
-        <el-radio label="random">{{ t('cloudPhone.random') }}</el-radio>
-        <el-radio label="custom">{{ t('cloudPhone.custom') }}</el-radio>
-      </el-radio-group>
+      <div class="machine-mode-row">
+        <el-radio-group v-model="machineMode">
+          <el-radio label="random">{{ t('cloudPhone.random') }}</el-radio>
+          <el-radio label="custom">{{ t('cloudPhone.custom') }}</el-radio>
+        </el-radio-group>
+        <el-checkbox v-model="supportWideScreen">
+          {{ t('cloudPhone.supportWideScreen') }}
+        </el-checkbox>
+      </div>
     </el-form-item>
 
     <template v-if="machineMode === 'custom'">
@@ -76,6 +81,7 @@ import { buildApiUrl, API_CONFIG } from '@shared/api/config'
 import { request } from '@shared/api/request'
 import { getErrorMessage } from '@shared/api'
 import { useI18n } from 'vue-i18n'
+import { isWideScreenResolution } from '@renderer/utils/constant'
 import type {
   AdiWithUpload,
   BrandOption,
@@ -94,12 +100,14 @@ const props = withDefaults(
     brandProp?: string
     adiProp?: string
     hostAdiFailurePolicy?: 'throw' | 'continue'
+    excludeWideScreen?: boolean
   }>(),
   {
     showTitle: true,
     brandProp: 'brand',
     adiProp: 'adiID',
-    hostAdiFailurePolicy: 'throw'
+    hostAdiFailurePolicy: 'throw',
+    excludeWideScreen: false
   }
 )
 
@@ -109,6 +117,7 @@ const emits = defineEmits<{
 }>()
 
 const machineMode = defineModel<MachineMode>('machineMode', { default: 'random' })
+const supportWideScreen = defineModel<boolean>('supportWideScreen', { default: false })
 const brandModel = defineModel<string>('brand', { default: '' })
 const adiId = defineModel<string | number>('adiId', { default: '' })
 const adiName = defineModel<string>('adiName', { default: '' })
@@ -490,13 +499,16 @@ const reload = async (
   try {
     const hostAdiTemplates = await getHostUploadedAdiTemplates()
     const mergedAdis = await getMergedAdis()
+    const availableAdis = props.excludeWideScreen
+      ? mergedAdis.filter((item) => !isWideScreenResolution(item.layout))
+      : mergedAdis
 
     allAvailableModels.value = markUploadedState(
-      mergedAdis.filter((item) => item.asopVersion === androidVersion),
+      availableAdis.filter((item) => item.asopVersion === androidVersion),
       hostAdiTemplates
     )
 
-    brandOptions.value = filterAndGroupByBrand(mergedAdis, androidVersion, hostAdiTemplates)
+    brandOptions.value = filterAndGroupByBrand(availableAdis, androidVersion, hostAdiTemplates)
 
     emits('options-loaded', {
       allModels: allAvailableModels.value,
@@ -538,6 +550,14 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => props.excludeWideScreen,
+  async () => {
+    if (!initialized.value) return
+    await reload(props.androidVersion, 'reload')
+  }
+)
+
 const getSelectedModel = (): AdiWithUpload | null => {
   const currentId = normalizeId(adiId.value)
   if (!currentId) return null
@@ -561,6 +581,17 @@ defineExpose({
 </script>
 
 <style scoped lang="scss">
+.machine-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+}
+
+.machine-mode-row .el-radio-group {
+  flex-shrink: 0;
+}
+
 .section-title {
   font-size: 14px;
   font-weight: bold;
