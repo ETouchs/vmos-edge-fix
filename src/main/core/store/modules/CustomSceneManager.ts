@@ -91,6 +91,47 @@ export class CustomSceneManager extends BaseManager {
     fs.mkdirSync(this.scenesRoot, { recursive: true })
   }
 
+  /**
+   * 导入安装包随附的内置场景。
+   *
+   * 场景包位于 Electron 的 resources/scenes 目录，安装包本身不直接操作用户数据；
+   * 统一复用导入校验、版本比较、原子替换和用户配置保留逻辑，避免出现两套安装规则。
+   */
+  public async installBundledScenes(): Promise<void> {
+    if (!app.isPackaged) return
+
+    const bundledScenesRoot = path.join(process.resourcesPath, 'scenes')
+    let sceneFiles: string[]
+    try {
+      sceneFiles = fs
+        .readdirSync(bundledScenesRoot, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.vmos-scene'))
+        .map((entry) => path.join(bundledScenesRoot, entry.name))
+        .sort()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      logger.error('[CustomSceneManager] 读取安装包内置场景失败', error)
+      return
+    }
+
+    for (const filePath of sceneFiles) {
+      try {
+        // 内置场景是随当前客户端发布的权威代码，同版本也允许重装；用户配置由导入流程保留。
+        const record = await this.importScene({ filePath, allowReinstall: true })
+        logger.info('[CustomSceneManager] 安装包内置场景已自动安装', {
+          id: record.id,
+          version: record.version
+        })
+      } catch (error) {
+        // 单个场景损坏或版本不兼容时不阻塞客户端启动，其他内置场景仍继续安装。
+        logger.error('[CustomSceneManager] 安装包内置场景自动安装失败', {
+          filePath,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+  }
+
   public listScenes(): CustomSceneRecord[] {
     return this.sceneDao.getAllOrderByUpdateTime()
   }

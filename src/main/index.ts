@@ -14,7 +14,12 @@ import { initMainWindow, mainWindowManager } from './core/window/MainWindow'
 import { trayManager } from './core/window/TrayManager'
 import { UDPScanner } from './core/window/UdpScanner'
 import { HostScannerQueue } from './core/scheduler/deviceScheduler'
-import { configManager, mediaMtxManager, sceneProcessManager } from './core/store/managers'
+import {
+  configManager,
+  customSceneManager,
+  mediaMtxManager,
+  sceneProcessManager
+} from './core/store/managers'
 import { logger } from './core/logger/Logger'
 import { CONFIG_KEYS, DEFAULT_VISIBLE_NAV_MENUS } from '@shared/constant'
 import { destroyProxyCheckWorkerManager } from './core/workers/ProxyCheckWorkerManager'
@@ -128,7 +133,7 @@ function initDefaultConfigs(): void {
 /* -----------------------------------------------------
  * App Ready
  * ---------------------------------------------------*/
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   logger.info('[App] Application is ready')
 
   electronApp.setAppUserModelId('com.vmos.edge.desktop.fix')
@@ -140,6 +145,9 @@ app.whenReady().then(() => {
 
   logger.info('[App] Initializing default configs...')
   initDefaultConfigs()
+
+  // 安装包中的场景在主窗口创建前导入，场景页面首次打开即可看到最新代码。
+  await customSceneManager.installBundledScenes()
 
   app.on('browser-window-created', (_, window) => {
     // Electron-toolkit 默认快捷键管理

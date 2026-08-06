@@ -15,7 +15,7 @@ files:
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
   - '!scripts/*'
-  - '!vmos_scripts/**' # Python 开发源码通过 .vmos-scene 手动导入，不进入客户端 asar
+  - '!vmos_scripts/**' # Python 开发源码不进入 asar，生成的 .vmos-scene 由 extraResources 单独携带
   - '!resources/*' # resources 目录我们通过 extraFiles/extraResources 处理，不需要进 asar
   - '!**/node_modules/@vmosedge/proxy-sdk/bin/**/*' # 彻底从 asar 中排除 bin 目录，避免 SDK 误判路径
 
@@ -26,6 +26,11 @@ extraResources:
     to: icon.ico
   - from: resources/icon.png
     to: icon.png
+  # 打包前由 build:scenes 生成，运行时由主进程自动导入到用户场景目录。
+  - from: vmos_scripts/dist
+    to: scenes
+    filter:
+      - '*.vmos-scene'
 
 win:
   icon: build/icon.ico

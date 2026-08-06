@@ -82,8 +82,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 async function main() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
-  // 先使用当前 Mac 原生模块完成 TypeScript/Vite 构建。
-  await run(npm, ['run', 'build'])
+  // 先构建 TypeScript/Vite 和随安装包分发的 Python 场景资源。
+  await run(npm, ['run', 'build:pack'])
 
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmos-win-build-'))
   nativeBackup = path.join(tempDir, 'better_sqlite3.node')
