@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import logging
+import os
 import random
 import tempfile
 import unittest
@@ -43,6 +44,7 @@ from bilibili.quiz.resource_hook import (
     import_question_bank,
     view_question_bank,
 )
+from bilibili.quiz.validate_hook import validate_config
 from common_helper import OcrLine, png_data_url
 from tools.build_scene import ROOT
 
@@ -254,6 +256,15 @@ class PageAndCaptchaTest(unittest.TestCase):
             '{"isError":true,"reason":"昵称重复","suggestion":"更换英文部分"}'
         )
         self.assertEqual(judgement.as_dict()["isError"], True)
+
+    def test_validation_hook_rejects_missing_model_key(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "答题模型 API Key"):
+                validate_config(ROOT / "bilibili/quiz/config.template.yaml")
+
+    def test_validation_hook_accepts_model_key_from_environment(self) -> None:
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-key"}, clear=True):
+            validate_config(ROOT / "bilibili/quiz/config.template.yaml")
 
     def test_page_kind_priority(self) -> None:
         self.assertEqual(

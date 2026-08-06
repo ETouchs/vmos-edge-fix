@@ -7,6 +7,7 @@ import {
   type PythonEnvironmentStatus,
   type ReadSceneLogPayload,
   type SaveSceneConfigPayload,
+  type SaveSceneConfigResult,
   type SceneEnvironmentStatus,
   type SceneResourceManifest,
   type SceneResourcePayload,
@@ -85,10 +86,16 @@ export function registerCustomSceneHandlers(): void {
     })
   )
 
-  handle<SaveSceneConfigPayload, void>(CUSTOM_SCENE_EVENTS.SAVE_CONFIG, async (payload) => {
-    customSceneManager.saveConfig(payload.sceneId, payload.content)
-    return { success: true }
-  })
+  handle<SaveSceneConfigPayload, SaveSceneConfigResult>(
+    CUSTOM_SCENE_EVENTS.SAVE_CONFIG,
+    async (payload) => {
+      await customSceneManager.saveConfigWithValidation(payload.sceneId, payload.content)
+      return {
+        success: true,
+        data: { validationChecked: true }
+      }
+    }
+  )
 
   handle<string, CustomSceneRecord>(CUSTOM_SCENE_EVENTS.CONFIRM_CONFIG, async (sceneId) => ({
     success: true,
@@ -99,7 +106,7 @@ export function registerCustomSceneHandlers(): void {
     CUSTOM_SCENE_EVENTS.CHECK_ENVIRONMENT,
     async (sceneId) => ({
       success: true,
-      data: customSceneManager.checkEnvironment(sceneId)
+      data: await customSceneManager.checkEnvironment(sceneId)
     })
   )
 
@@ -120,7 +127,7 @@ export function registerCustomSceneHandlers(): void {
 
   handle<StartSceneRunPayload, SceneRunRecord>(CUSTOM_SCENE_EVENTS.START_RUN, async (payload) => ({
     success: true,
-    data: sceneProcessManager.startRun(payload)
+    data: await sceneProcessManager.startRun(payload)
   }))
 
   handle<string, void>(CUSTOM_SCENE_EVENTS.STOP_RUN, async (runId) => {

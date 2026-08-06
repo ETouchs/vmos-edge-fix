@@ -45,6 +45,7 @@ export interface SceneManifest {
   icon: string | null
   requestTimeoutDefault: number
   resourceHook: string | null
+  validationHook: string | null
   resources: SceneResourceManifest[]
 }
 
@@ -148,6 +149,10 @@ export interface ImportScenePayload {
 export interface SaveSceneConfigPayload {
   sceneId: string
   content: string
+}
+
+export interface SaveSceneConfigResult {
+  validationChecked: boolean
 }
 
 export interface SceneResourcePayload {

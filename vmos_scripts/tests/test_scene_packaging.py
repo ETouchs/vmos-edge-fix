@@ -44,6 +44,11 @@ class ScenePackagingTest(unittest.TestCase):
                 manifest["resourceHook"],
                 "payload/bilibili/quiz/resource_hook.py",
             )
+            self.assertEqual(
+                manifest["validationHook"],
+                "payload/bilibili/quiz/validate_hook.py",
+            )
+            self.assertIn("payload/bilibili/quiz/validate_hook.py", names)
             for name, expected in checksums.items():
                 self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(), expected)
 

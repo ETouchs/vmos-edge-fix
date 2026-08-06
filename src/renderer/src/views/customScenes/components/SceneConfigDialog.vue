@@ -15,7 +15,21 @@
     />
     <div :class="['editor-grid', { 'has-template': pendingContent }]">
       <section>
-        <div class="editor-label">当前用户配置 config.yaml</div>
+        <div class="config-path-row">
+          <span class="config-label">当前用户配置</span>
+          <span class="config-path-value">
+            <el-tooltip
+              :content="scene?.configPath || '--'"
+              placement="top"
+              :show-after="200"
+              :teleported="true"
+              popper-class="config-path-tooltip"
+            >
+              <code>{{ scene?.configPath || '--' }}</code>
+            </el-tooltip>
+          </span>
+          <el-button text type="primary" size="small" @click="copyConfigPath"> 复制路径 </el-button>
+        </div>
         <YamlEditor v-model="content" class="yaml-editor" placeholder="请输入合法 YAML" />
       </section>
       <section v-if="pendingContent">
@@ -24,7 +38,6 @@
       </section>
     </div>
     <template #footer>
-      <span class="config-path" :title="scene?.configPath">{{ scene?.configPath }}</span>
       <el-button @click="visible = false">关闭</el-button>
       <el-button type="primary" :loading="saving" @click="save(false)">保存</el-button>
       <el-button
@@ -43,7 +56,11 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
-import { CUSTOM_SCENE_EVENTS, type CustomSceneRecord } from '@shared/ipc/customScene.types'
+import {
+  CUSTOM_SCENE_EVENTS,
+  type CustomSceneRecord,
+  type SaveSceneConfigResult
+} from '@shared/ipc/customScene.types'
 import YamlEditor from './YamlEditor.vue'
 
 const emit = defineEmits<{ updated: [sceneId: string] }>()
@@ -70,11 +87,22 @@ const open = async (record: CustomSceneRecord) => {
   visible.value = true
 }
 
+const copyConfigPath = async () => {
+  const configPath = scene.value?.configPath
+  if (!configPath) return
+  try {
+    await navigator.clipboard.writeText(configPath)
+    ElMessage.success('配置路径已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择路径复制')
+  }
+}
+
 const save = async (confirmMerge: boolean) => {
   if (!scene.value) return
   saving.value = true
   try {
-    const result = await ipc.invoke<void>(CUSTOM_SCENE_EVENTS.SAVE_CONFIG, {
+    const result = await ipc.invoke<SaveSceneConfigResult>(CUSTOM_SCENE_EVENTS.SAVE_CONFIG, {
       sceneId: scene.value.id,
       content: content.value
     })
@@ -83,7 +111,7 @@ const save = async (confirmMerge: boolean) => {
       const confirmResult = await ipc.invoke(CUSTOM_SCENE_EVENTS.CONFIRM_CONFIG, scene.value.id)
       if (!confirmResult.success) throw new Error(confirmResult.error || '确认配置失败')
     }
-    ElMessage.success('配置已保存')
+    ElMessage.success(result.data?.validationChecked ? '配置已保存，参数校验通过' : '配置已保存')
     emit('updated', scene.value.id)
     if (confirmMerge) visible.value = false
   } catch (error) {
@@ -144,6 +172,7 @@ defineExpose({ open })
 .editor-grid > section {
   display: flex;
   min-height: 0;
+  min-width: 0;
   flex-direction: column;
 }
 
@@ -152,13 +181,52 @@ defineExpose({ open })
   flex: 1;
 }
 
-.config-path {
-  flex: 1;
+.config-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0 0 7px;
   overflow: hidden;
   color: var(--el-text-color-secondary);
   font-size: 12px;
-  text-align: left;
+  line-height: 18px;
+}
+.config-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.config-path-value {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.config-path-value :deep(.el-tooltip__trigger) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+}
+.config-path-value code {
+  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.config-path-row .el-button {
+  flex: 0 0 64px;
+  width: 64px;
+  min-width: 64px;
+  padding-top: 0;
+  padding-bottom: 0;
+  white-space: nowrap;
+}
+:global(.config-path-tooltip) {
+  max-width: min(720px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-all;
+  line-height: 18px;
 }
 </style>

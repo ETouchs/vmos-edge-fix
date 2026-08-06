@@ -307,6 +307,16 @@ def build_scene(scene_dir: Path) -> Path:
     payload_files = [path for path in payload_files if path.resolve() not in excluded_from_payload]
     if entry_path not in payload_files:
         raise SceneBuildError("entry 必须包含在 include 展开的 payload 中")
+    validation_hook_path = entry_path.with_name("validate_hook.py")
+    validation_hook: str | None = None
+    if validation_hook_path.exists():
+        if not validation_hook_path.is_file():
+            raise SceneBuildError("validate_hook.py 必须是文件")
+        if validation_hook_path not in payload_files:
+            raise SceneBuildError(
+                "entry 同目录存在 validate_hook.py，但未包含在 include 展开的 payload 中"
+            )
+        validation_hook = f"payload/{validation_hook_path.relative_to(ROOT).as_posix()}"
     validate_python(payload_files)
     validate_template(config_template_path)
 
@@ -351,6 +361,7 @@ def build_scene(scene_dir: Path) -> Path:
             descriptor, "request_timeout_default"
         ),
         "resourceHook": resource_hook,
+        "validationHook": validation_hook,
         "resources": resources,
     }
     if re.fullmatch(r">=\d+\.\d+", manifest["python"]) is None:

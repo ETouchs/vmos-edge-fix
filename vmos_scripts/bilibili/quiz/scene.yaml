@@ -2,7 +2,7 @@ schema_version: 1
 id: bilibili.quiz
 name: B站转正答题
 description: 自动完成 B 站转正答题流程
-version: 1.6.1
+version: 1.6.2
 sdk_version: 1.0.0
 config_version: 4
 

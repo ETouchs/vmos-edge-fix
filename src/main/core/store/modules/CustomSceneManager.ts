@@ -32,6 +32,8 @@ const MAX_ICON_SIZE = 5 * 1024 * 1024
 const MAX_RESOURCE_IMPORT_SIZE = 500 * 1024 * 1024
 const MAX_RESOURCE_HOOK_OUTPUT_SIZE = 5 * 1024 * 1024
 const RESOURCE_HOOK_TIMEOUT_MS = 120_000
+const VALIDATION_HOOK_OUTPUT_SIZE = 512 * 1024
+const VALIDATION_HOOK_TIMEOUT_MS = 30_000
 const SUPPORTED_SCENE_SDK_MAJOR = 1
 const SCENE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)+$/
 const VERSION_PATTERN =
@@ -349,16 +351,48 @@ export class CustomSceneManager extends BaseManager {
 
   public saveConfig(sceneId: string, content: string): void {
     const scene = this.getScene(sceneId)
-    const parsed = yaml.load(content)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('config.yaml 根节点必须是 YAML 对象')
-    }
-    if (Object.prototype.hasOwnProperty.call(parsed, 'device')) {
-      throw new Error('设备连接信息必须通过运行参数传入，config.yaml 不得包含 device 节点')
-    }
+    this.validateConfigContent(content)
     const temporaryPath = `${scene.configPath}.tmp`
     fs.writeFileSync(temporaryPath, content, 'utf-8')
     fs.renameSync(temporaryPath, scene.configPath)
+  }
+
+  /**
+   * 校验新配置并在 Hook 通过后原子替换正式配置文件。
+   * 未声明或未通过参数校验时不会修改现有 config.yaml。
+   */
+  public async saveConfigWithValidation(sceneId: string, content: string): Promise<void> {
+    const scene = this.getScene(sceneId)
+    const manifest = this.getManifest(scene)
+    this.validateConfigContent(content)
+    if (!manifest.validationHook) {
+      throw new Error('场景未实现参数校验 Hook，不允许保存配置')
+    }
+
+    const temporaryPath = path.join(
+      path.dirname(scene.configPath),
+      `.${path.basename(scene.configPath)}.validate-${crypto.randomUUID()}.tmp`
+    )
+    try {
+      fs.writeFileSync(temporaryPath, content, 'utf-8')
+      await this.validateConfig(scene.id, temporaryPath)
+      fs.renameSync(temporaryPath, scene.configPath)
+    } finally {
+      if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true })
+    }
+  }
+
+  /**
+   * 校验指定配置文件的场景参数；Hook 缺失或返回失败都会抛出错误。
+   * 该方法用于运行前检查，不会写入配置文件。
+   */
+  public async validateConfig(sceneId: string, configPath?: string): Promise<void> {
+    const scene = this.getScene(sceneId)
+    const manifest = this.getManifest(scene)
+    if (!manifest.validationHook) {
+      throw new Error('场景未实现参数校验 Hook')
+    }
+    await this.runValidationHook(scene, manifest, configPath || scene.configPath)
   }
 
   public confirmConfig(sceneId: string): CustomSceneRecord {
@@ -368,6 +402,16 @@ export class CustomSceneManager extends BaseManager {
     if (fs.existsSync(pendingPath)) fs.rmSync(pendingPath, { force: true })
     this.sceneDao.update(sceneId, { configState: 'ready', updateTime: Date.now() })
     return this.getScene(sceneId)
+  }
+
+  private validateConfigContent(content: string): void {
+    const parsed = yaml.load(content)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.yaml 根节点必须是 YAML 对象')
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, 'device')) {
+      throw new Error('设备连接信息必须通过运行参数传入，config.yaml 不得包含 device 节点')
+    }
   }
 
   public deleteScene(sceneId: string): void {
@@ -446,7 +490,7 @@ export class CustomSceneManager extends BaseManager {
     }
   }
 
-  public checkEnvironment(sceneId: string): SceneEnvironmentStatus {
+  public async checkEnvironment(sceneId: string): Promise<SceneEnvironmentStatus> {
     const scene = this.getScene(sceneId)
     const manifest = this.getManifest(scene)
     const python = this.resolvePython()
@@ -477,14 +521,28 @@ export class CustomSceneManager extends BaseManager {
     }
     const pythonCommand = [quoteCommand(python.displayPath), ...python.prefixArgs].join(' ')
     const installCommand = `${pythonCommand} -m pip install --user -r ${quoteCommand(requirementsPath)}`
-    const ok = versionReady && pipAvailable && dependenciesReady
+    let validationError = ''
+    let validationChecked = false
+    if (versionReady && pipAvailable && dependenciesReady && manifest.validationHook) {
+      validationChecked = true
+      try {
+        await this.validateConfig(scene.id)
+      } catch (error) {
+        validationError = error instanceof Error ? error.message : String(error)
+      }
+    }
+    const ok = versionReady && pipAvailable && dependenciesReady && !validationError
     const message = !versionReady
       ? `Python ${python.version} 不满足 ${manifest.python}`
       : !pipAvailable
         ? '当前 Python 未安装 pip'
         : !dependenciesReady
           ? '场景依赖尚未满足，请复制安装命令执行'
-          : 'Python 与场景依赖检查通过'
+          : validationError
+            ? `场景参数校验失败：${validationError}`
+            : validationChecked
+              ? 'Python、场景依赖与场景参数校验通过'
+              : 'Python 与场景依赖检查通过'
     return {
       ok,
       pythonPath: python.displayPath,
@@ -493,7 +551,7 @@ export class CustomSceneManager extends BaseManager {
       pipAvailable,
       dependenciesReady,
       message,
-      installCommand
+      installCommand: validationError ? '' : installCommand
     }
   }
 
@@ -599,6 +657,10 @@ export class CustomSceneManager extends BaseManager {
       manifest.resourceHook === null || manifest.resourceHook === undefined
         ? null
         : String(manifest.resourceHook)
+    const validationHook =
+      manifest.validationHook === null || manifest.validationHook === undefined
+        ? null
+        : String(manifest.validationHook)
     if (
       (resources.length > 0 &&
         (!resourceHook ||
@@ -607,6 +669,12 @@ export class CustomSceneManager extends BaseManager {
       (resources.length === 0 && resourceHook !== null)
     ) {
       throw new Error('场景资源声明与固定 resource_hook.py 不匹配')
+    }
+    if (
+      validationHook !== null &&
+      (!validationHook.startsWith('payload/') || !validationHook.endsWith('/validate_hook.py'))
+    ) {
+      throw new Error('场景参数校验 Hook 必须使用固定 validate_hook.py')
     }
     if (
       !String(manifest.entry).startsWith('payload/') ||
@@ -633,6 +701,7 @@ export class CustomSceneManager extends BaseManager {
       icon: manifest.icon === null ? null : String(manifest.icon),
       requestTimeoutDefault: Number(manifest.requestTimeoutDefault),
       resourceHook,
+      validationHook,
       resources
     }
   }
@@ -723,7 +792,8 @@ export class CustomSceneManager extends BaseManager {
       manifest.configTemplate,
       manifest.requirements,
       ...(manifest.icon ? [manifest.icon] : []),
-      ...(manifest.resourceHook ? [manifest.resourceHook] : [])
+      ...(manifest.resourceHook ? [manifest.resourceHook] : []),
+      ...(manifest.validationHook ? [manifest.validationHook] : [])
     ]) {
       const target = safeSceneJoin(root, relativePath)
       if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
@@ -751,13 +821,52 @@ export class CustomSceneManager extends BaseManager {
     actionArgs: string[]
   ): Promise<unknown> {
     if (!manifest.resourceHook) throw new Error('场景没有声明 resource_hook.py')
+    return this.runSceneHook(
+      scene,
+      manifest.resourceHook,
+      actionArgs,
+      '场景资源 Hook',
+      MAX_RESOURCE_HOOK_OUTPUT_SIZE,
+      RESOURCE_HOOK_TIMEOUT_MS,
+      '5 MB'
+    )
+  }
+
+  private async runValidationHook(
+    scene: CustomSceneRecord,
+    manifest: SceneManifest,
+    configPath?: string
+  ): Promise<void> {
+    if (!manifest.validationHook) return
+    await this.runSceneHook(
+      scene,
+      manifest.validationHook,
+      [],
+      '场景参数校验 Hook',
+      VALIDATION_HOOK_OUTPUT_SIZE,
+      VALIDATION_HOOK_TIMEOUT_MS,
+      '512 KB',
+      configPath
+    )
+  }
+
+  private async runSceneHook(
+    scene: CustomSceneRecord,
+    hook: string,
+    actionArgs: string[],
+    hookName: string,
+    maxOutputSize: number,
+    timeoutMs: number,
+    outputLimit: string,
+    configPath = scene.configPath
+  ): Promise<unknown> {
     const python = this.resolvePython()
     if (!python) throw new Error('未检测到可用的 Python 3 解释器')
-    const hookPath = safeSceneJoin(scene.installPath, manifest.resourceHook)
+    const hookPath = safeSceneJoin(scene.installPath, hook)
     if (!fs.existsSync(hookPath) || !fs.statSync(hookPath).isFile()) {
-      throw new Error('场景资源 Hook 文件不存在')
+      throw new Error(`${hookName}文件不存在`)
     }
-    const args = [...python.prefixArgs, hookPath, '--config', scene.configPath, ...actionArgs]
+    const args = [...python.prefixArgs, hookPath, '--config', configPath, ...actionArgs]
     return new Promise((resolve, reject) => {
       const child = spawn(python.command, args, {
         cwd: scene.installPath,
@@ -776,10 +885,10 @@ export class CustomSceneManager extends BaseManager {
       const timeout = setTimeout(() => {
         timedOut = true
         child.kill()
-      }, RESOURCE_HOOK_TIMEOUT_MS)
+      }, timeoutMs)
       const append = (current: string, chunk: Buffer): string => {
         const next = current + chunk.toString('utf-8')
-        if (Buffer.byteLength(next, 'utf-8') > MAX_RESOURCE_HOOK_OUTPUT_SIZE) {
+        if (Buffer.byteLength(next, 'utf-8') > maxOutputSize) {
           outputExceeded = true
           child.kill()
         }
@@ -798,11 +907,11 @@ export class CustomSceneManager extends BaseManager {
       child.on('close', (code) => {
         clearTimeout(timeout)
         if (timedOut) {
-          reject(new Error('场景资源 Hook 执行超时'))
+          reject(new Error(`${hookName} 执行超时`))
           return
         }
         if (outputExceeded) {
-          reject(new Error('场景资源 Hook 输出超过 5 MB'))
+          reject(new Error(`${hookName} 输出超过 ${outputLimit}`))
           return
         }
         let response: { success?: boolean; data?: unknown; error?: string }
@@ -810,12 +919,12 @@ export class CustomSceneManager extends BaseManager {
           response = JSON.parse(stdout.trim())
         } catch {
           reject(
-            new Error(`场景资源 Hook 未返回合法 JSON${stderr.trim() ? `：${stderr.trim()}` : ''}`)
+            new Error(`${hookName} 未返回合法 JSON${stderr.trim() ? `：${stderr.trim()}` : ''}`)
           )
           return
         }
         if (code !== 0 || response.success !== true) {
-          reject(new Error(response.error || stderr.trim() || `场景资源 Hook 退出码 ${code}`))
+          reject(new Error(response.error || stderr.trim() || `${hookName} 退出码 ${code}`))
           return
         }
         resolve(response.data)

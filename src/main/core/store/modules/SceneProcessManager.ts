@@ -83,10 +83,10 @@ export class SceneProcessManager extends BaseManager {
     return this.taskDao.getByRunId(runId)
   }
 
-  public startRun(payload: StartSceneRunPayload): SceneRunRecord {
+  public async startRun(payload: StartSceneRunPayload): Promise<SceneRunRecord> {
     const scene = this.sceneManager.getScene(payload.sceneId)
     if (scene.configState !== 'ready') throw new Error('场景配置仍待合并，暂时不能执行')
-    const environment = this.sceneManager.checkEnvironment(scene.id)
+    const environment = await this.sceneManager.checkEnvironment(scene.id)
     if (!environment.ok) throw new Error(environment.message)
 
     const concurrency = Math.floor(Number(payload.concurrency))

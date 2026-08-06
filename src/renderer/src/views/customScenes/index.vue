@@ -104,6 +104,20 @@
           </div>
           <div v-if="environmentMap[scene.id] && !environmentMap[scene.id]?.ok" class="env-message">
             {{ environmentMap[scene.id]?.message }}
+            <div
+              v-if="environmentMap[scene.id]?.installCommand"
+              class="install-command scene-install-command"
+            >
+              <code>{{ environmentMap[scene.id]?.installCommand }}</code>
+              <el-button
+                text
+                type="primary"
+                size="small"
+                @click.stop="copyInstallCommand(environmentMap[scene.id]?.installCommand || '')"
+              >
+                复制命令
+              </el-button>
+            </div>
           </div>
           <footer>
             <span>{{ scene.id }}</span>
@@ -800,6 +814,13 @@ onUnmounted(stopRunUpdate)
   flex: 1;
   overflow-wrap: anywhere;
   font-size: 11px;
+}
+.scene-install-command {
+  align-items: flex-start;
+  color: var(--el-text-color-secondary);
+}
+.scene-install-command .el-button {
+  flex: 0 0 auto;
 }
 .section-title {
   display: flex;

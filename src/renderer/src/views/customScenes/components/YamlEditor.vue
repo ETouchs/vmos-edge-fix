@@ -218,7 +218,8 @@ onMounted(syncScroll)
 
 .yaml-input::selection {
   background: var(--el-color-primary-light-7);
-  color: transparent;
+  color: var(--el-text-color-primary);
+  -webkit-text-fill-color: var(--el-text-color-primary);
 }
 
 .yaml-input::placeholder {
