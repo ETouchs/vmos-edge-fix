@@ -3,6 +3,7 @@
     v-model="visible"
     :title="`配置 · ${scene?.displayName || ''}`"
     :width="pendingContent ? '1120px' : '860px'"
+    class="config-dialog"
   >
     <el-alert
       v-if="scene?.configState === 'needs_merge'"
@@ -15,27 +16,11 @@
     <div :class="['editor-grid', { 'has-template': pendingContent }]">
       <section>
         <div class="editor-label">当前用户配置 config.yaml</div>
-        <el-input
-          v-model="content"
-          type="textarea"
-          :autosize="{ minRows: 22, maxRows: 32 }"
-          resize="none"
-          spellcheck="false"
-          class="yaml-editor"
-          placeholder="请输入合法 YAML"
-        />
+        <YamlEditor v-model="content" class="yaml-editor" placeholder="请输入合法 YAML" />
       </section>
       <section v-if="pendingContent">
         <div class="editor-label">新版本模板 config.yaml.new（只读参考）</div>
-        <el-input
-          :model-value="pendingContent"
-          type="textarea"
-          :autosize="{ minRows: 22, maxRows: 32 }"
-          resize="none"
-          readonly
-          spellcheck="false"
-          class="yaml-editor"
-        />
+        <YamlEditor v-model="pendingContent" readonly class="yaml-editor" />
       </section>
     </div>
     <template #footer>
@@ -59,6 +44,7 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
 import { CUSTOM_SCENE_EVENTS, type CustomSceneRecord } from '@shared/ipc/customScene.types'
+import YamlEditor from './YamlEditor.vue'
 
 const emit = defineEmits<{ updated: [sceneId: string] }>()
 const visible = ref(false)
@@ -111,14 +97,37 @@ defineExpose({ open })
 </script>
 
 <style scoped>
+:global(.config-dialog.el-dialog) {
+  display: flex;
+  height: min(88vh, 900px);
+  max-height: calc(100vh - 24px);
+  flex-direction: column;
+}
+
+:global(.config-dialog.el-dialog .el-dialog__header),
+:global(.config-dialog.el-dialog .el-dialog__footer) {
+  flex-shrink: 0;
+}
+
+:global(.config-dialog.el-dialog .el-dialog__body) {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .config-alert {
   margin-bottom: 12px;
 }
 
 .editor-grid {
   display: grid;
+  min-height: 0;
+  flex: 1;
   grid-template-columns: 1fr;
   gap: 12px;
+  overflow: hidden;
 }
 
 .editor-grid.has-template {
@@ -126,15 +135,21 @@ defineExpose({ open })
 }
 
 .editor-label {
+  flex-shrink: 0;
   margin-bottom: 7px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
-.yaml-editor :deep(textarea) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  line-height: 1.55;
-  tab-size: 2;
+.editor-grid > section {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.yaml-editor {
+  min-height: 0;
+  flex: 1;
 }
 
 .config-path {

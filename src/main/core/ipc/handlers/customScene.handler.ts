@@ -148,11 +148,6 @@ export function registerCustomSceneHandlers(): void {
     data: sceneProcessManager.readLog(payload)
   }))
 
-  handle<string, string>(CUSTOM_SCENE_EVENTS.EXPORT_LOG, async (taskId) => ({
-    success: true,
-    data: await sceneProcessManager.exportLog(taskId)
-  }))
-
   handle<string, void>(CUSTOM_SCENE_EVENTS.OPEN_LOG_DIRECTORY, async (taskId) => {
     sceneProcessManager.openLogDirectory(taskId)
     return { success: true }

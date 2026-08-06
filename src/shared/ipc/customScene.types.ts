@@ -23,7 +23,6 @@ export const CUSTOM_SCENE_EVENTS = {
   LIST_RUNS: 'customScene:listRuns',
   LIST_TASKS: 'customScene:listTasks',
   READ_LOG: 'customScene:readLog',
-  EXPORT_LOG: 'customScene:exportLog',
   OPEN_LOG_DIRECTORY: 'customScene:openLogDirectory',
   OPEN_WINDOW: 'customScene:openWindow',
   RUN_UPDATED: 'customScene:runUpdated',
@@ -179,6 +178,8 @@ export interface StartSceneRunPayload {
   devices: SceneRunDevicePayload[]
   concurrency: number
   requestTimeout: number
+  keepScreenshots: boolean
+  screenshotStoragePath?: string
 }
 
 export interface SceneRunDevicePayload {

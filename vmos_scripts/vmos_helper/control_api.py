@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import io
 import ipaddress
 import json
 import logging
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -17,6 +19,7 @@ from typing import Any
 
 
 SCREENSHOT_PATH = "/screenshot/format?format=png&quality=100"
+SCREENSHOT_STORAGE_ENV = "VMOS_SCENE_SCREENSHOT_DIR"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -56,6 +59,8 @@ class ControlApiClient:
             raise ValueError("timeout 必须大于 0")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._screenshot_storage_dir = os.getenv(SCREENSHOT_STORAGE_ENV, "").strip()
+        self._screenshot_count = 0
         # 局域网设备请求不应继承桌面环境中的 HTTP_PROXY。
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -290,8 +295,16 @@ class ControlApiClient:
         self.post("/input/text", {"text": value})
         LOGGER.info("设备文本输入成功：length=%d", len(value))
 
+    def replace_text(self, text: str) -> None:
+        """替换当前已聚焦输入框中的文本，避免重试时追加到旧内容。"""
+        self.post("/input/keyevent", {"key_codes": [113, 29]})
+        self.post("/input/keyevent", {"key_code": 67})
+        self.input_text(text)
+
     def screenshot_png(self) -> bytes:
         """通过 ``GET /screenshot/format`` 获取 PNG 截图。"""
+        if self._screenshot_storage_dir:
+            LOGGER.info("开始第%d次截图", self._screenshot_count + 1)
         url = f"{self.base_url}{SCREENSHOT_PATH}"
         request = urllib.request.Request(url, headers={"Accept": "image/png"})
         image = self._request(request)
@@ -299,5 +312,30 @@ class ControlApiClient:
             raise RuntimeError(
                 f"VMOS 截图接口未返回 PNG：{url}；响应长度 {len(image)}"
             )
+        if self._screenshot_storage_dir:
+            self._screenshot_count += 1
+        self._save_screenshot_if_enabled(image)
         LOGGER.debug("VMOS 截图获取成功：bytes=%d", len(image))
         return image
+
+    def _save_screenshot_if_enabled(self, image: bytes) -> None:
+        """把当前截图转换为 JPEG 保存；保存失败不影响设备流程。"""
+        if not self._screenshot_storage_dir:
+            return
+        output_path = os.path.join(
+            self._screenshot_storage_dir,
+            f"第{self._screenshot_count}次截图.jpg",
+        )
+        try:
+            os.makedirs(self._screenshot_storage_dir, exist_ok=True)
+            from PIL import Image
+
+            with Image.open(io.BytesIO(image)) as source:
+                source.convert("RGB").save(output_path, format="JPEG", quality=95)
+        except Exception as exc:
+            LOGGER.error(
+                "保存第%d次截图失败，继续场景执行：path=%s error=%s",
+                self._screenshot_count,
+                output_path,
+                exc,
+            )

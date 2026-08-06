@@ -26,6 +26,7 @@ NICKNAME_INPUT_RE = re.compile(r"[输輸]\s*入\s*昵\s*称")
 CONFIRM_RE = re.compile(r"确\s*定")
 QUESTION_MARK_RE = re.compile(r"[?？]\s*$")
 QUESTION_INDEX_RE = re.compile(r"第\s*\d+\s*/\s*\d+\s*题")
+QUESTION_PROGRESS_RE = re.compile(r"第\s*(\d+)\s*/\s*(\d+)\s*题")
 WRONG_ANSWER_FEEDBACK_RE = re.compile(r"别\s*气\s*馁")
 IGNORED_OPTION_RE = re.compile(
     r"(当前得分|得分超过|规则说明|使用邀请码|小电视校长|^\d+\s*分$)"
@@ -151,6 +152,15 @@ def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
             [options[index].text for index in sorted(indices)],
         )
     return indices
+
+
+def question_progress(lines: list[OcrLine]) -> tuple[int, int] | None:
+    """从 OCR 行中提取当前题号和总题数，用于流程日志展示。"""
+    for line in lines:
+        match = QUESTION_PROGRESS_RE.search(line.text)
+        if match is not None:
+            return int(match.group(1)), int(match.group(2))
+    return None
 
 
 def detect_early_submit(

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import io
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from bilibili.login.helper import SliderCaptchaDetector, load_config
 from vmos_helper import ControlApiClient
+from vmos_helper.control_api import SCREENSHOT_STORAGE_ENV
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +126,40 @@ class LoginCaptchaTest(unittest.TestCase):
                 "duration": 800,
             },
         )
+
+    def test_control_api_screenshot_retention_writes_incremental_jpeg(self) -> None:
+        from PIL import Image
+
+        output = io.BytesIO()
+        Image.new("RGBA", (10, 20), (255, 255, 255, 128)).save(output, format="PNG")
+        png = output.getvalue()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ,
+            {SCREENSHOT_STORAGE_ENV: directory},
+        ):
+            client = ControlApiClient("http://127.0.0.1/device")
+            with patch.object(client, "_request", return_value=png):
+                self.assertEqual(client.screenshot_png(), png)
+                self.assertEqual(client.screenshot_png(), png)
+
+            files = sorted(Path(directory).glob("*.jpg"))
+            self.assertEqual([file.name for file in files], ["第1次截图.jpg", "第2次截图.jpg"])
+            with Image.open(files[0]) as image:
+                self.assertEqual(image.format, "JPEG")
+                self.assertEqual(image.size, (10, 20))
+
+    def test_control_api_screenshot_save_failure_does_not_raise(self) -> None:
+        from PIL import Image
+
+        output = io.BytesIO()
+        Image.new("RGB", (2, 2), "white").save(output, format="PNG")
+        with tempfile.TemporaryDirectory() as directory:
+            invalid_path = Path(directory) / "not-a-directory"
+            invalid_path.write_text("file", encoding="utf-8")
+            with patch.dict(os.environ, {SCREENSHOT_STORAGE_ENV: str(invalid_path)}):
+                client = ControlApiClient("http://127.0.0.1/device")
+                with patch.object(client, "_request", return_value=output.getvalue()):
+                    self.assertEqual(client.screenshot_png(), output.getvalue())
 
 
 if __name__ == "__main__":

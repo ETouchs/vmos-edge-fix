@@ -1,5 +1,5 @@
 <template>
-  <vmos-dialog v-model="visible" title="添加自定义场景" width="560px" destroy-on-close>
+  <vmos-dialog v-model="visible" title="导入自定义场景" width="560px" destroy-on-close>
     <el-alert
       title="场景脚本将以当前系统用户权限运行，请只导入可信来源的资源包。"
       type="warning"

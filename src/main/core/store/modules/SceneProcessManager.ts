@@ -1,4 +1,4 @@
-import { app, dialog, shell } from 'electron'
+import { app, shell } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { ChildProcess, spawn, spawnSync } from 'child_process'
@@ -8,6 +8,7 @@ import { CustomSceneManager } from './CustomSceneManager'
 import { SceneRunDao, SceneRunTaskDao } from '../../dao/CustomSceneDao'
 import { broadcast } from '../../ipc/IpcBus'
 import { logger } from '../../logger'
+import { CONFIG_KEYS } from '@shared/constant'
 import { DeviceState } from '@shared/ipc/data.types'
 import {
   CUSTOM_SCENE_EVENTS,
@@ -17,10 +18,12 @@ import {
   type SceneRunTaskRecord,
   type StartSceneRunPayload
 } from '@shared/ipc/customScene.types'
+import type { ConfigManager } from './ConfigManager'
 
 const LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const LOG_MAX_TOTAL_BYTES = 500 * 1024 * 1024
 const DEFAULT_TAIL_BYTES = 1024 * 1024
+const SCREENSHOT_STORAGE_ENV = 'VMOS_SCENE_SCREENSHOT_DIR'
 
 interface RunningProcess {
   child: ChildProcess
@@ -33,6 +36,7 @@ interface ActiveRun {
   queuedTaskIds: string[]
   running: Map<string, RunningProcess>
   stopping: boolean
+  screenshotStorageRoot: string | null
 }
 
 /**
@@ -45,7 +49,10 @@ export class SceneProcessManager extends BaseManager {
   private readonly logSequence = new Map<string, number>()
   private readonly logsRoot: string
 
-  constructor(private readonly sceneManager: CustomSceneManager) {
+  constructor(
+    private readonly sceneManager: CustomSceneManager,
+    private readonly configManager?: ConfigManager
+  ) {
     super()
     this.runDao = new SceneRunDao(this.dbInstance)
     this.taskDao = new SceneRunTaskDao(this.dbInstance)
@@ -108,6 +115,11 @@ export class SceneProcessManager extends BaseManager {
       }
     }
 
+    const screenshotStorageRoot =
+      payload.keepScreenshots === true
+        ? this.prepareScreenshotStorageRoot(payload.screenshotStoragePath)
+        : null
+
     const runId = crypto.randomUUID()
     const runLogRoot = path.join(this.logsRoot, scene.id, runId)
     fs.mkdirSync(runLogRoot, { recursive: true })
@@ -155,7 +167,8 @@ export class SceneProcessManager extends BaseManager {
       record,
       queuedTaskIds: taskIds,
       running: new Map(),
-      stopping: false
+      stopping: false,
+      screenshotStorageRoot
     })
     this.updateRun(runId)
     this.pump(runId)
@@ -251,19 +264,6 @@ export class SceneProcessManager extends BaseManager {
     else void shell.openPath(path.dirname(task.logPath))
   }
 
-  public async exportLog(taskId: string): Promise<string> {
-    const task = this.taskDao.getById(taskId)
-    if (!task) throw new Error('执行任务不存在')
-    if (!fs.existsSync(task.logPath)) throw new Error('日志文件不存在')
-    const { canceled, filePath } = await dialog.showSaveDialog({
-      defaultPath: `${safeFileName(task.deviceName || task.deviceId)}-${task.id.slice(0, 8)}.log`,
-      filters: [{ name: 'Log', extensions: ['log'] }]
-    })
-    if (canceled || !filePath) return ''
-    fs.copyFileSync(task.logPath, filePath)
-    return filePath
-  }
-
   private pump(runId: string): void {
     const run = this.activeRuns.get(runId)
     if (!run) return
@@ -297,6 +297,20 @@ export class SceneProcessManager extends BaseManager {
       `${safeFileName(task.deviceId)}-work`
     )
     fs.mkdirSync(workDirectory, { recursive: true })
+    const taskStartTime = Date.now()
+    let screenshotDirectory: string | null = null
+    if (run.screenshotStorageRoot) {
+      try {
+        screenshotDirectory = createScreenshotDirectory(
+          run.screenshotStorageRoot,
+          scene.displayName,
+          task.deviceId,
+          taskStartTime
+        )
+      } catch (error) {
+        logger.error('[SceneProcessManager] 创建任务截图目录失败，继续执行场景', error)
+      }
+    }
     const args = [
       ...python.prefixArgs,
       '-u',
@@ -315,16 +329,19 @@ export class SceneProcessManager extends BaseManager {
       `[system] ${new Date().toISOString()} 启动场景 ${scene.id}@${scene.version}，设备 ${task.deviceId}\n`
     )
     try {
+      const childEnv = {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1'
+      }
+      if (screenshotDirectory) childEnv[SCREENSHOT_STORAGE_ENV] = screenshotDirectory
+      else delete childEnv[SCREENSHOT_STORAGE_ENV]
       const child = spawn(python.command, args, {
         cwd: workDirectory,
         windowsHide: true,
         shell: false,
         detached: process.platform !== 'win32',
-        env: {
-          ...process.env,
-          PYTHONIOENCODING: 'utf-8',
-          PYTHONUTF8: '1'
-        },
+        env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe']
       })
       const running: RunningProcess = { child, logStream, finalized: false }
@@ -332,7 +349,7 @@ export class SceneProcessManager extends BaseManager {
       this.taskDao.update(taskId, {
         status: 'running',
         pid: child.pid || 0,
-        startTime: Date.now()
+        startTime: taskStartTime
       })
       this.emitTask(taskId)
       child.stdout?.setEncoding('utf-8')
@@ -364,6 +381,16 @@ export class SceneProcessManager extends BaseManager {
     })
     fs.appendFileSync(task.logPath, `[system] 启动失败：${error}\n`, 'utf-8')
     this.emitTask(task.id)
+  }
+
+  private prepareScreenshotStorageRoot(configuredPath?: string): string {
+    const fallback = path.join(app.getPath('userData'), 'vmosedge', 'screenshots')
+    const configured = String(configuredPath || '').trim()
+    const saved = this.configManager?.getValue(CONFIG_KEYS.SCREENSHOT_STORAGE_PATH)?.trim() || ''
+    const root = path.resolve(configured || saved || fallback)
+    fs.mkdirSync(root, { recursive: true })
+    if (!fs.statSync(root).isDirectory()) throw new Error('截图保存路径不是目录')
+    return root
   }
 
   private appendLog(
@@ -523,6 +550,51 @@ function resolveInside(root: string, relativePath: string): string {
 
 function safeFileName(value: string): string {
   return value.replace(/[^0-9A-Za-z._-]/g, '_').slice(0, 100) || 'device'
+}
+
+function safePathSegment(value: string, fallback: string): string {
+  const sanitized = value
+    .trim()
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 100)
+  return sanitized || fallback
+}
+
+function localDateParts(timestamp: number): {
+  date: string
+  time: string
+} {
+  const value = new Date(timestamp)
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return {
+    date: `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`,
+    time: `${pad(value.getHours())}-${pad(value.getMinutes())}-${pad(value.getSeconds())}`
+  }
+}
+
+function createScreenshotDirectory(
+  root: string,
+  sceneName: string,
+  deviceId: string,
+  startedAt: number
+): string {
+  const parts = localDateParts(startedAt)
+  const base = path.join(
+    root,
+    safePathSegment(sceneName, 'scene'),
+    parts.date,
+    safePathSegment(deviceId, 'device'),
+    parts.time
+  )
+  let candidate = base
+  let suffix = 1
+  while (fs.existsSync(candidate)) {
+    candidate = `${base}-${suffix}`
+    suffix += 1
+  }
+  fs.mkdirSync(candidate, { recursive: true })
+  return candidate
 }
 
 function listLogFiles(root: string): string[] {

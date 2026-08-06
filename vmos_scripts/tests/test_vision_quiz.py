@@ -30,9 +30,11 @@ from bilibili.quiz.helper import (
     page_kind,
     parse_captcha_match,
     parse_generated_nickname,
+    parse_nickname_judgement,
+    question_progress,
     random_pixel_click,
 )
-from bilibili.quiz.helper.answer_model import ModelAnswer
+from bilibili.quiz.helper.answer_model import ModelAnswer, NicknameJudgement
 from bilibili.quiz.helper.timing import wait_page_transition
 from bilibili.quiz.helper.workflow import QuizWorkflow
 from bilibili.quiz.main import configure_logging
@@ -69,14 +71,26 @@ class FakeAnswerModel:
         self.confidence = confidence
         self.calls = 0
         self.nickname_calls = 0
+        self.nickname_feedbacks: list[str] = []
+        self.nickname_judgements: list[NicknameJudgement] = []
 
     def choose(self, quiz: dict[str, object]) -> ModelAnswer:
         self.calls += 1
         return ModelAnswer(self.index, self.confidence, "测试")
 
-    def generate_nickname(self) -> str:
+    def generate_nickname(self, feedback: str = "") -> str:
         self.nickname_calls += 1
-        return "光影剧Lens1"
+        self.nickname_feedbacks.append(feedback)
+        return f"光影剧Lens{self.nickname_calls}"
+
+    def judge_nickname_error(
+        self,
+        nickname: str,
+        ocr_texts: list[str],
+    ) -> NicknameJudgement:
+        if self.nickname_judgements:
+            return self.nickname_judgements.pop(0)
+        return NicknameJudgement(False, "未发现提交失败提示", "")
 
 
 class FakeDevice:
@@ -85,6 +99,7 @@ class FakeDevice:
     def __init__(self) -> None:
         self.clicks: list[tuple[int, int]] = []
         self.input_texts: list[str] = []
+        self.replace_texts: list[str] = []
         self.screenshots: list[bytes] = []
 
     def click(self, x: int, y: int) -> None:
@@ -92,6 +107,9 @@ class FakeDevice:
 
     def input_text(self, text: str) -> None:
         self.input_texts.append(text)
+
+    def replace_text(self, text: str) -> None:
+        self.replace_texts.append(text)
 
     def screenshot_png(self) -> bytes:
         if not self.screenshots:
@@ -198,9 +216,44 @@ class NormalizationAndBankTest(unittest.TestCase):
             bank.confirm(second.key, second.options_normalized[1])
             self.assertIsNone(bank.lookup(current))
 
+    def test_unmapped_answer_invalidates_old_record_and_stages_current_variant(self) -> None:
+        stored = build_question_identity("选项识别变化题？", ["旧答案", "旧选项"])
+        current = build_question_identity("选项识别变化题!", ["新答案", "新选项"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(stored, 0, "seed")
+            self.assertTrue(bank.confirm(stored.key, stored.options_normalized[0]))
+
+            self.assertIsNone(bank.lookup(current))
+            self.assertIsNone(bank.lookup(current))
+            bank.stage(current, 1, "answer_model")
+            self.assertTrue(bank.confirm(current.key, current.options_normalized[1]))
+            self.assertEqual(bank.lookup(current).answer_index, 1)
+
+    def test_dry_run_unmapped_answer_does_not_clear_confirmed_record(self) -> None:
+        stored = build_question_identity("dry-run 题？", ["旧答案", "旧选项"])
+        current = build_question_identity("dry-run 题!", ["新答案", "新选项"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(stored, 0, "seed")
+            self.assertTrue(bank.confirm(stored.key, stored.options_normalized[0]))
+
+            self.assertIsNone(bank.lookup(current, update_mismatch=False))
+            self.assertEqual(bank.lookup(stored).answer_index, 0)
+
 
 class PageAndCaptchaTest(unittest.TestCase):
     """验证页面分类、验证码 JSON 和本地布局检测。"""
+
+    def test_question_progress_and_nickname_judgement_contract(self) -> None:
+        self.assertEqual(
+            question_progress([line("第 2 / 10 题", 0, 0, 100, 40)]),
+            (2, 10),
+        )
+        judgement = parse_nickname_judgement(
+            '{"isError":true,"reason":"昵称重复","suggestion":"更换英文部分"}'
+        )
+        self.assertEqual(judgement.as_dict()["isError"], True)
 
     def test_page_kind_priority(self) -> None:
         self.assertEqual(
@@ -805,35 +858,127 @@ class WorkflowQuestionTest(unittest.TestCase):
                     "bilibili.quiz.helper.workflow.wait_page_transition"
                 ),
                 patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[
+                        [
+                            line("设置昵称", 200, 120, 500, 180),
+                            line("光影剧Lens1", 180, 270, 500, 340),
+                            line("取消", 180, 420, 300, 480),
+                            line("确定", 400, 420, 520, 480),
+                        ],
+                        [line("昵称提交成功", 100, 100, 400, 150)],
+                    ],
+                ),
             ):
+                device.screenshots.extend([b"after-input", b"after-submit"])
                 result = workflow._handle_nickname_dialog(
                     lines,
                     720,
                     1280,
                 )
-                after_input_lines = [
-                    line("设置昵称", 200, 120, 500, 180),
-                    line("光影剧Lens1", 180, 270, 500, 340),
-                    line("取消", 180, 420, 300, 480),
-                    line("确定", 400, 420, 520, 480),
-                ]
-                confirmed = workflow._handle_nickname_dialog(
-                    after_input_lines,
-                    720,
-                    1280,
-                )
-                repeated = workflow._handle_nickname_dialog(
-                    after_input_lines,
-                    720,
-                    1280,
-                )
+                confirmed = workflow._handle_nickname_dialog(lines, 720, 1280)
             self.assertIsNone(result)
             self.assertIsNone(confirmed)
-            self.assertIsNone(repeated)
             self.assertEqual(model.nickname_calls, 1)
             self.assertEqual(device.input_texts, ["光影剧Lens1"])
             self.assertEqual(len(device.clicks), 2)
             self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_nickname_error_retries_with_suggestion_and_replaces_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            model.nickname_judgements = [
+                NicknameJudgement(True, "昵称重复", "更换英文部分"),
+                NicknameJudgement(False, "未发现错误", ""),
+            ]
+            workflow, device, _ = self._workflow(directory, model, once=False)
+            dialog_lines = [
+                line("设置昵称", 200, 200, 500, 260),
+                line("输入昵称", 180, 350, 500, 420),
+                line("确定", 400, 500, 520, 560),
+            ]
+            actual_lines = [
+                line("设置昵称", 200, 120, 500, 180),
+                line("光影剧Lens1", 180, 270, 500, 340),
+                line("确定", 400, 420, 520, 480),
+            ]
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[actual_lines, [line("昵称重复", 100, 100, 400, 150)], actual_lines, [line("提交成功", 100, 100, 400, 150)]],
+                ),
+            ):
+                device.screenshots.extend(
+                    [b"input-1", b"submit-1", b"input-2", b"submit-2"]
+                )
+                self.assertIsNone(workflow._handle_nickname_dialog(dialog_lines, 720, 1280))
+                self.assertIsNone(workflow._handle_nickname_dialog(actual_lines, 720, 1280))
+
+            self.assertEqual(model.nickname_calls, 2)
+            self.assertEqual(model.nickname_feedbacks, ["", "更换英文部分"])
+            self.assertEqual(device.input_texts, ["光影剧Lens1"])
+            self.assertEqual(device.replace_texts, ["光影剧Lens2"])
+            self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_nickname_third_failed_submission_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            model.nickname_judgements = [
+                NicknameJudgement(True, "昵称重复", "换一个"),
+                NicknameJudgement(True, "昵称重复", "再换一个"),
+                NicknameJudgement(True, "昵称重复", "停止重试"),
+            ]
+            workflow, device, _ = self._workflow(directory, model, once=False)
+            dialog_lines = [
+                line("设置昵称", 200, 200, 500, 260),
+                line("输入昵称", 180, 350, 500, 420),
+                line("确定", 400, 500, 520, 560),
+            ]
+            actual_lines = [
+                line("设置昵称", 200, 120, 500, 180),
+                line("当前昵称", 180, 270, 500, 340),
+                line("确定", 400, 420, 520, 480),
+            ]
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[
+                        actual_lines,
+                        [line("昵称重复", 100, 100, 400, 150)],
+                        actual_lines,
+                        [line("昵称重复", 100, 100, 400, 150)],
+                        actual_lines,
+                        [line("昵称重复", 100, 100, 400, 150)],
+                    ],
+                ),
+            ):
+                device.screenshots.extend(
+                    [b"input-1", b"submit-1", b"input-2", b"submit-2", b"input-3", b"submit-3"]
+                )
+                self.assertIsNone(workflow._handle_nickname_dialog(dialog_lines, 720, 1280))
+                self.assertIsNone(workflow._handle_nickname_dialog(actual_lines, 720, 1280))
+                self.assertEqual(
+                    workflow._handle_nickname_dialog(actual_lines, 720, 1280),
+                    1,
+                )
+            self.assertEqual(workflow.nickname_attempts, 3)
 
     def test_quiz_complete_clicks_exit_then_ends_process(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

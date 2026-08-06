@@ -46,7 +46,7 @@ class Managers {
     this.mediaMtxManager = new MediaMtxManager()
     this.automationScriptManager = new AutomationScriptManager()
     this.customSceneManager = new CustomSceneManager(this.configManager)
-    this.sceneProcessManager = new SceneProcessManager(this.customSceneManager)
+    this.sceneProcessManager = new SceneProcessManager(this.customSceneManager, this.configManager)
     this.customSceneManager.setActiveSceneChecker((sceneId) =>
       this.sceneProcessManager.hasActiveScene(sceneId)
     )

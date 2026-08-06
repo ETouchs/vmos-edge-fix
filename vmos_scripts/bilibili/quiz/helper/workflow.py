@@ -37,6 +37,7 @@ from bilibili.quiz.helper.quiz import (
     extract_quiz,
     next_retry_option_index,
     page_kind,
+    question_progress,
     quiz_payload,
     random_ocr_click_point,
 )
@@ -91,6 +92,9 @@ class QuizWorkflow:
         self.pending_captcha_digest: str | None = None
         self.rejected_captcha_hashes: set[str] = set()
         self.generated_nickname: str | None = None
+        self.nickname_feedback = ""
+        self.nickname_attempts = 0
+        self.nickname_input_line: OcrLine | None = None
         self.nickname_entered = False
         self.nickname_confirm_clicked = False
 
@@ -225,6 +229,24 @@ class QuizWorkflow:
             return None
 
         question_text = "".join(line.text for line in question_lines)
+        progress = question_progress(lines)
+        option_summary = " / ".join(
+            f"{index + 1}.{option.text}" for index, option in enumerate(options)
+        )
+        if progress is not None:
+            LOGGER.info(
+                "开始进行第%d/%d题目处理，问题：%s，选项%s",
+                progress[0],
+                progress[1],
+                question_text,
+                option_summary,
+            )
+        else:
+            LOGGER.info(
+                "开始进行题目处理，问题：%s，选项%s",
+                question_text,
+                option_summary,
+            )
         normalized_question = normalize_quiz_text(question_text)
         wrong_indices = detect_wrong_answer_options(options)
         same_as_pending = (
@@ -249,9 +271,8 @@ class QuizWorkflow:
                 self.last_clicked_option_index,
             )
             LOGGER.warning(
-                "触发答错反馈：key=%s feedback_indices=%s excluded=%s "
+                "触发答错反馈：feedback_indices=%s excluded=%s "
                 "next_index=%s model_call=skipped",
-                identity.key,
                 sorted(wrong_indices),
                 sorted(self.attempted_option_indices),
                 direct_retry,
@@ -306,7 +327,10 @@ class QuizWorkflow:
             bank_hit = None
             if self.question_bank is not None:
                 try:
-                    bank_hit = self.question_bank.lookup(identity)
+                    bank_hit = self.question_bank.lookup(
+                        identity,
+                        update_mismatch=not self.config.execution.dry_run,
+                    )
                 except Exception as exc:
                     self._disable_bank("查询题库", exc)
             if (
@@ -328,8 +352,7 @@ class QuizWorkflow:
                     return None
                 LOGGER.info(
                     "题库没有可安全复用的答案，开始请求答题模型："
-                    "key=%s question=%s option_count=%d",
-                    identity.key,
+                    "question=%s option_count=%d",
                     identity.question_raw,
                     len(payload["options"]),
                 )
@@ -363,9 +386,8 @@ class QuizWorkflow:
             height,
         )
         LOGGER.info(
-            "题目决策完成：key=%s answer_index=%d answer=%s "
+            "题目决策完成：answer_index=%d answer=%s "
             "confidence=%.3f source=%s click=(%d,%d) dry_run=%s",
-            identity.key,
             selected_index,
             selected.text,
             confidence,
@@ -385,7 +407,7 @@ class QuizWorkflow:
         except RuntimeError as exc:
             return self._handle_action_error(
                 "answer_click",
-                f"key={identity.key} index={selected_index} error={exc}",
+                f"index={selected_index} error={exc}",
             )
 
         self.last_clicked_option_index = selected_index
@@ -759,7 +781,7 @@ class QuizWorkflow:
         width: int,
         height: int,
     ) -> int | None:
-        """生成并输入昵称；点击确定后进入预留的后续页面识别阶段。"""
+        """生成、提交并校验昵称，错误时按模型建议最多重试三次。"""
         dialog = detect_nickname_dialog(lines)
         if dialog is None:
             return self._handle_unknown()
@@ -783,7 +805,9 @@ class QuizWorkflow:
             return None
         if self.generated_nickname is None:
             try:
-                self.generated_nickname = self.answer_model.generate_nickname()
+                self.generated_nickname = self.answer_model.generate_nickname(
+                    self.nickname_feedback
+                )
             except RuntimeError as exc:
                 LOGGER.warning("昵称生成失败，本轮不输入：%s", exc)
                 if self.config.execution.once:
@@ -792,14 +816,16 @@ class QuizWorkflow:
                 return None
 
         if not self.nickname_entered:
-            if dialog.input_line is None:
+            input_line = dialog.input_line or self.nickname_input_line
+            if input_line is None:
                 LOGGER.warning("昵称弹窗未识别到输入框占位语，本轮不盲点")
                 if self.config.execution.once:
                     return self._finish(1, "once 昵称输入框识别失败")
                 self._wait_retry("昵称输入框识别失败")
                 return None
+            self.nickname_input_line = input_line
             input_x, input_y = random_ocr_click_point(
-                dialog.input_line,
+                input_line,
                 self.config.click.jitter,
                 width,
                 height,
@@ -808,11 +834,11 @@ class QuizWorkflow:
                 "昵称输入计划：nickname=%s input_text=%s "
                 "input_bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
                 self.generated_nickname,
-                dialog.input_line.text,
-                dialog.input_line.left,
-                dialog.input_line.top,
-                dialog.input_line.right,
-                dialog.input_line.bottom,
+                input_line.text,
+                input_line.left,
+                input_line.top,
+                input_line.right,
+                input_line.bottom,
                 input_x,
                 input_y,
                 self.config.execution.dry_run,
@@ -829,21 +855,50 @@ class QuizWorkflow:
                     "昵称输入框点击成功，等待输入焦点",
                     self.answered_count,
                 )
-                self.device.input_text(self.generated_nickname)
+                if self.nickname_attempts:
+                    self.device.replace_text(self.generated_nickname)
+                else:
+                    self.device.input_text(self.generated_nickname)
                 self.nickname_entered = True
-                wait_page_transition(
-                    self.config.click.page_transition_delay_ms,
-                    "昵称输入成功，等待页面布局稳定",
-                    self.answered_count,
-                )
             except (RuntimeError, ValueError) as exc:
                 return self._handle_action_error("nickname_input", str(exc))
-            if self.config.execution.once:
-                return self._finish(0, "once 昵称输入完成")
-            # 输入框聚焦后键盘可能弹出并推动弹窗，禁止沿用输入前截图里的确定坐标。
-            # 下一轮重新截图，无论键盘是否出现，都只按当前实际布局定位确定按钮。
-            self._wait_retry("昵称已输入，重新截图定位确定按钮")
-            return None
+
+            # 输入后立即重新截图，键盘弹出可能改变确定按钮位置；后续点击只能使用
+            # 这张新截图中的按钮坐标，不能沿用输入前的布局。
+            try:
+                refreshed_image = self.device.screenshot_png()
+                refreshed_width, refreshed_height = png_size(refreshed_image)
+                refreshed_lines = run_ocr(
+                    refreshed_image,
+                    self.config.ocr.min_score,
+                    self.ocr_engine,
+                )
+                refreshed_dialog = detect_nickname_dialog(refreshed_lines)
+            except Exception as exc:
+                self.nickname_entered = False
+                LOGGER.warning("昵称输入后立即截图或 OCR 失败，暂不点击确定：%s", exc)
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称输入后识别失败")
+                self._wait_retry("昵称输入后识别失败")
+                return None
+            if refreshed_dialog is None:
+                self.nickname_entered = False
+                LOGGER.warning("昵称输入后未识别到确定按钮，暂不盲点")
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称确定按钮识别失败")
+                self._wait_retry("昵称确定按钮识别失败")
+                return None
+            if refreshed_dialog.input_line is not None:
+                self.nickname_entered = False
+                LOGGER.warning(
+                    "昵称输入后最新截图仍显示输入占位语，暂不点击确定"
+                )
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称文本未进入输入框")
+                self._wait_retry("昵称文本未进入输入框")
+                return None
+            dialog = refreshed_dialog
+            width, height = refreshed_width, refreshed_height
 
         confirm_x, confirm_y = random_ocr_click_point(
             dialog.confirm_line,
@@ -873,22 +928,88 @@ class QuizWorkflow:
             self.device.click(confirm_x, confirm_y)
         except RuntimeError as exc:
             return self._handle_action_error("nickname_confirm", str(exc))
-        self.nickname_confirm_clicked = True
+
+        self.nickname_attempts += 1
+        nickname = self.generated_nickname
         LOGGER.info(
-            "昵称确定点击成功，进入后续页面预留识别阶段："
+            "昵称确定点击成功，立即截图判断提交结果：attempt=%d/3 "
             "nickname=%s confirm=(%d,%d)",
-            self.generated_nickname,
+            self.nickname_attempts,
+            nickname,
             confirm_x,
             confirm_y,
         )
-        if self.config.execution.once:
-            return self._finish(0, "once 昵称输入并点击确定")
+
+        try:
+            result_image = self.device.screenshot_png()
+            png_size(result_image)
+            result_lines = run_ocr(
+                result_image,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+            judgement = self.answer_model.judge_nickname_error(
+                nickname,
+                [line.text for line in result_lines],
+            )
+        except Exception as exc:
+            return self._handle_nickname_submission_failure(
+                f"提交后截图、OCR 或判断失败：{exc}",
+                "",
+                [],
+            )
+
+        if judgement.is_error:
+            return self._handle_nickname_submission_failure(
+                judgement.reason,
+                judgement.suggestion,
+                [line.text for line in result_lines],
+            )
+
+        self.nickname_entered = False
+        self.nickname_feedback = ""
+        self.nickname_confirm_clicked = True
         wait_page_transition(
             self.config.click.page_transition_delay_ms,
-            "昵称确定点击成功，等待后续页面",
+            "昵称提交判断成功，等待后续页面",
             self.answered_count,
         )
+        LOGGER.info(
+            "昵称提交结果判断成功：attempt=%d/3 nickname=%s",
+            self.nickname_attempts,
+            nickname,
+        )
+        if self.config.execution.once:
+            return self._finish(0, "once 昵称输入、提交并判断成功")
         self._wait_retry("昵称确定后的页面跳转缓冲结束，等待下一轮截图")
+        return None
+
+    def _handle_nickname_submission_failure(
+        self,
+        reason: str,
+        suggestion: str,
+        ocr_texts: list[str],
+    ) -> int | None:
+        """清理失败昵称并为下一轮提交准备替换输入和生成约束。"""
+        LOGGER.warning(
+            "昵称提交结果判断为失败：attempt=%d/3 reason=%s suggestion=%s "
+            "ocr_texts=%s",
+            self.nickname_attempts,
+            reason,
+            suggestion,
+            json.dumps(ocr_texts[:20], ensure_ascii=False),
+        )
+        self.nickname_confirm_clicked = False
+        self.nickname_entered = False
+        self.generated_nickname = None
+        self.nickname_feedback = (suggestion or reason).strip()
+        if self.nickname_attempts >= 3:
+            LOGGER.error(
+                "昵称连续三次提交失败，退出任务，用户需后续手动处理：reason=%s",
+                reason,
+            )
+            return self._finish(1, "昵称连续三次提交失败")
+        self._wait_retry("昵称提交失败，按模型建议重新生成昵称")
         return None
 
     def _handle_post_nickname_page(
@@ -964,9 +1085,8 @@ class QuizWorkflow:
         pending = self.pending
         if pending.source == "question_bank":
             LOGGER.info(
-                "上一答案来自已确认题库，无需重复确认：reason=%s key=%s",
+                "上一答案来自已确认题库，无需重复确认：reason=%s",
                 reason,
-                pending.identity.key,
             )
             self.pending = None
             return
@@ -979,9 +1099,8 @@ class QuizWorkflow:
             except Exception as exc:
                 self._disable_bank("确认答案", exc)
         LOGGER.info(
-            "上一答案已由页面跳转确认：reason=%s key=%s answer_index=%d",
+            "上一答案已由页面跳转确认：reason=%s answer_index=%d",
             reason,
-            pending.identity.key,
             pending.answer_index,
         )
         self.pending = None

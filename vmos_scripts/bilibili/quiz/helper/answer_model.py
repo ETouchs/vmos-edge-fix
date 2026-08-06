@@ -29,6 +29,15 @@ NICKNAME_SYSTEM_PROMPT = """\
 只输出合法 JSON 对象，且只能包含 nickname。
 格式示例：{"nickname":"光影剧场Lens1"}
 """
+NICKNAME_JUDGE_SYSTEM_PROMPT = """\
+你负责判断昵称提交后的 OCR 文本是否表示提交失败。
+重点识别昵称重复、昵称不合法、昵称包含敏感词、昵称长度不符合要求、提交失败等错误提示。
+如果 OCR 文本只有正常的昵称弹窗、成功页面或普通按钮，不要判定为错误。
+只输出合法 JSON 对象，且只能包含 isError、reason、suggestion。
+isError 必须是布尔值；reason 和 suggestion 必须是字符串。
+没有错误时 suggestion 返回空字符串。
+格式示例：{"isError":false,"reason":"未发现提交失败提示","suggestion":""}
+"""
 NICKNAME_ALLOWED_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 
 
@@ -78,6 +87,48 @@ class ModelAnswer:
             "confidence": self.confidence,
             "reason": self.reason,
         }
+
+
+@dataclass(frozen=True)
+class NicknameJudgement:
+    """昵称提交后由文本模型返回的错误判断和重试建议。"""
+
+    is_error: bool
+    reason: str
+    suggestion: str
+
+    def as_dict(self) -> dict[str, Any]:
+        """转换为模型约定的 JSON 字段。"""
+        return {
+            "isError": self.is_error,
+            "reason": self.reason,
+            "suggestion": self.suggestion,
+        }
+
+
+def parse_nickname_judgement(content: str) -> NicknameJudgement:
+    """解析并校验昵称提交结果判断模型的 JSON 响应。"""
+    try:
+        result = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"昵称错误判断模型未返回合法 JSON：{content}") from exc
+    expected = {"isError", "reason", "suggestion"}
+    if not isinstance(result, dict) or set(result) != expected:
+        raise RuntimeError(
+            f"昵称错误判断模型字段不符合要求：expected={sorted(expected)} "
+            f"actual={sorted(result) if isinstance(result, dict) else type(result).__name__}"
+        )
+    if type(result["isError"]) is not bool:
+        raise RuntimeError(f"昵称错误判断模型 isError 非布尔值：{result['isError']!r}")
+    if not isinstance(result["reason"], str):
+        raise RuntimeError("昵称错误判断模型 reason 必须是字符串")
+    if not isinstance(result["suggestion"], str):
+        raise RuntimeError("昵称错误判断模型 suggestion 必须是字符串")
+    return NicknameJudgement(
+        result["isError"],
+        result["reason"].strip(),
+        result["suggestion"].strip(),
+    )
 
 
 class QuizAnswerModel:
@@ -164,15 +215,21 @@ class QuizAnswerModel:
         )
         return answer
 
-    def generate_nickname(self) -> str:
-        """为影视剧推广账号生成一个经过字符和长度校验的中英数字混合昵称。"""
+    def generate_nickname(self, feedback: str = "") -> str:
+        """生成昵称；失败重试时把模型判断建议作为新的生成约束。"""
         # 不同设备任务原先发送完全相同的请求，temperature 只能增加随机性，不能
         # 防止模型高概率答案或服务端缓存导致重名。每次使用系统安全随机标识打散请求；
         # 标识只作为创意扰动，不允许出现在最终昵称中。
         creative_token = secrets.token_hex(8)
+        feedback_prompt = (
+            f"上一次提交失败，模型建议：{feedback.strip()}。请严格根据该建议更换昵称。"
+            if feedback.strip()
+            else ""
+        )
         user_prompt = (
             "我是一个影视剧推广工作者，请生成一个中文 3～5 字、英文 3～5 字且至少包含 1 个数字的"
             "中英文数字组合昵称，只返回一个。"
+            f"{feedback_prompt}"
             f"本次创意标识：{creative_token}。该标识仅用于改变本次选词，不得出现在昵称中。"
         )
         LOGGER.info(
@@ -205,3 +262,51 @@ class QuizAnswerModel:
         nickname = parse_generated_nickname(content)
         LOGGER.info("昵称生成模型响应校验通过：nickname=%s", nickname)
         return nickname
+
+    def judge_nickname_error(
+        self,
+        nickname: str,
+        ocr_texts: list[str],
+    ) -> NicknameJudgement:
+        """根据提交后的 OCR 文本判断昵称是否失败，并返回下一次生成建议。"""
+        payload = {
+            "nickname": nickname,
+            "ocrTexts": ocr_texts,
+        }
+        LOGGER.info(
+            "请求昵称提交结果判断模型：model=%s ocr_line_count=%d",
+            self.model,
+            len(ocr_texts),
+        )
+        LOGGER.debug(
+            "昵称提交结果判断模型提示词：system=%s user=%s",
+            NICKNAME_JUDGE_SYSTEM_PROMPT,
+            json.dumps(payload, ensure_ascii=False),
+        )
+        try:
+            completion = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": NICKNAME_JUDGE_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": json.dumps(payload, ensure_ascii=False),
+                    },
+                ],
+                response_format={"type": "json_object"},
+                temperature=0,
+                extra_body={"enable_thinking": False},
+            )
+            content = completion.choices[0].message.content
+        except Exception as exc:
+            raise RuntimeError(f"调用昵称错误判断模型失败：{exc}") from exc
+        if not content:
+            raise RuntimeError("昵称错误判断模型返回内容为空")
+        LOGGER.debug("昵称错误判断模型原始响应：%s", content)
+        judgement = parse_nickname_judgement(content)
+        LOGGER.info(
+            "昵称提交结果判断完成：is_error=%s reason=%s",
+            judgement.is_error,
+            judgement.reason,
+        )
+        return judgement

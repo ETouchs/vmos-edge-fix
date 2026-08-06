@@ -26,12 +26,16 @@
         </div>
         <div class="toolbar-actions">
           <el-button :icon="Setting" @click="openPythonSettings">Python 环境</el-button>
-          <el-button type="primary" :icon="Plus" @click="addDialogRef?.open()">添加场景</el-button>
+          <el-button type="primary" :icon="Upload" @click="addDialogRef?.open()">
+            导入场景
+          </el-button>
         </div>
       </div>
 
       <el-empty v-if="!loading && scenes.length === 0" description="还没有导入自定义场景">
-        <el-button type="primary" @click="addDialogRef?.open()">导入第一个场景</el-button>
+        <el-button type="primary" :icon="Upload" @click="addDialogRef?.open()">
+          导入第一个场景
+        </el-button>
       </el-empty>
 
       <div v-else v-loading="loading" class="scene-grid">
@@ -106,10 +110,11 @@
             <el-button
               type="primary"
               :icon="VideoPlay"
-              :disabled="scene.configState !== 'ready'"
-              @click="runDialogRef?.open(scene)"
+              :loading="openingSceneId === scene.id"
+              :disabled="scene.configState !== 'ready' || Boolean(openingSceneId)"
+              @click="openRunDialog(scene)"
             >
-              RUN
+              {{ openingSceneId === scene.id ? '加载中…' : '运行' }}
             </el-button>
           </footer>
         </article>
@@ -251,9 +256,9 @@ import {
   MagicStick,
   Minus,
   MoreFilled,
-  Plus,
   Refresh,
   Setting,
+  Upload,
   VideoPlay
 } from '@element-plus/icons-vue'
 import { ipc } from '@renderer/core/ipc'
@@ -284,6 +289,7 @@ const addDialogRef = ref<InstanceType<typeof AddSceneDialog>>()
 const configDialogRef = ref<InstanceType<typeof SceneConfigDialog>>()
 const runDialogRef = ref<InstanceType<typeof SceneRunDialog>>()
 const resourceDialogRef = ref<InstanceType<typeof SceneResourceDialog>>()
+const openingSceneId = ref<string>()
 const pythonDialogVisible = ref(false)
 const pythonPath = ref('')
 const savingPython = ref(false)
@@ -331,6 +337,18 @@ const resourcesForScene = (sceneId: string) => resourceMap[sceneId] || []
 const loadRuns = async () => {
   const result = await ipc.invoke<SceneRunRecord[]>(CUSTOM_SCENE_EVENTS.LIST_RUNS)
   if (result.success) runs.value = result.data || []
+}
+
+const openRunDialog = async (scene: CustomSceneRecord) => {
+  if (openingSceneId.value) return
+  openingSceneId.value = scene.id
+  try {
+    await runDialogRef.value?.open(scene)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    openingSceneId.value = undefined
+  }
 }
 
 const checkEnvironment = async (sceneId: string, notify = true) => {

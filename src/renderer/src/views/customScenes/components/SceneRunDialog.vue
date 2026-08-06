@@ -9,7 +9,15 @@
   >
     <template v-if="!currentRun">
       <el-alert
-        v-if="environment && !environment.ok"
+        v-if="preparing"
+        :title="preparingMessage"
+        type="info"
+        :closable="false"
+        show-icon
+        class="run-alert"
+      />
+      <el-alert
+        v-else-if="environment && !environment.ok"
         :title="environment.message"
         type="error"
         :closable="false"
@@ -37,15 +45,13 @@
         </div>
 
         <div v-if="selectedDevices.length" class="selected-devices">
-          <el-tag
-            v-for="device in selectedDevices"
-            :key="device.id"
-            closable
-            size="large"
-            @close="toggleDevice(false, device)"
-          >
-            {{ device.user_name || device.db_id || device.id }} · {{ device.host_ip }}
-          </el-tag>
+          <span v-for="device in selectedDevices" :key="device.id" class="selected-device-tooltip">
+            <el-tooltip :content="deviceDisplayName(device)" placement="top" :show-after="200">
+              <el-tag closable size="large" @close="toggleDevice(false, device)">
+                {{ deviceDisplayName(device) }}
+              </el-tag>
+            </el-tooltip>
+          </span>
         </div>
 
         <div v-show="showDevicePicker" class="device-picker">
@@ -56,18 +62,24 @@
             class="device-search"
           />
           <div class="device-grid">
-            <GridItem
-              v-for="device in filteredDevices"
-              :key="device.id"
-              :device="device"
-              size="small"
-              :width="126"
-              :height="280"
-              :is-selected="selectedIds.includes(device.id)"
-              selectable
-              @selection-change="toggleDevice"
-              @click="(target) => toggleDevice(!selectedIds.includes(target.id), target)"
-            />
+            <div v-for="device in filteredDevices" :key="device.id" class="device-option-wrapper">
+              <el-tooltip :content="deviceDisplayName(device)" placement="top" :show-after="200">
+                <div
+                  class="device-option"
+                  :class="{ 'is-selected': selectedIds.includes(device.id) }"
+                  @click="toggleDevice(!selectedIds.includes(device.id), device)"
+                >
+                  <el-checkbox
+                    :model-value="selectedIds.includes(device.id)"
+                    @click.stop
+                    @change="(checked) => toggleDevice(Boolean(checked), device)"
+                  />
+                  <div class="device-option-info">
+                    <strong>{{ deviceDisplayName(device) }}</strong>
+                  </div>
+                </div>
+              </el-tooltip>
+            </div>
           </div>
           <el-empty v-if="filteredDevices.length === 0" description="没有可执行的运行中容器" />
         </div>
@@ -82,6 +94,14 @@
           <el-input-number v-model="concurrency" :min="1" :max="20" />
           <span class="option-tip">超过上限的容器自动排队</span>
         </el-form-item>
+      </div>
+      <div class="screenshot-options">
+        <el-checkbox v-model="keepScreenshots">保留每一步截图</el-checkbox>
+        <div v-if="keepScreenshots" class="screenshot-path-row">
+          <span class="screenshot-path-label">截图保存路径</span>
+          <el-input v-model="screenshotStoragePath" readonly />
+          <el-button @click="selectScreenshotStoragePath">选择目录</el-button>
+        </div>
       </div>
     </template>
 
@@ -115,7 +135,7 @@
               <span :class="['status-dot', task.status]" />
               <div>
                 <strong>{{ task.deviceName }}</strong>
-                <p>{{ task.deviceId }} · {{ task.deviceHost }}</p>
+                <p>{{ task.deviceId }}</p>
               </div>
             </div>
             <el-tag :type="statusType(task.status)">{{ statusText(task.status) }}</el-tag>
@@ -148,11 +168,11 @@
       <el-button
         v-if="!currentRun"
         type="primary"
-        :loading="starting"
-        :disabled="selectedDevices.length === 0 || !environment?.ok"
+        :loading="preparing || starting"
+        :disabled="preparing || selectedDevices.length === 0 || !environment?.ok"
         @click="startRun"
       >
-        执行
+        {{ preparing ? '准备中…' : starting ? '启动中…' : '执行' }}
       </el-button>
     </template>
   </vmos-dialog>
@@ -163,10 +183,10 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
-import GridItem from '@renderer/views/cloudPhone/components/GridItem.vue'
 import { useCloudTree, type TreeNode } from '@renderer/views/cloudPhone/hooks/useCloudTree'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { CONFIG_KEYS } from '@shared/constant'
+import { SHARED_EVENTS } from '@shared/ipc/shared.types'
 import { DeviceState, type Device } from '@shared/ipc/data.types'
 import {
   CUSTOM_SCENE_EVENTS,
@@ -187,6 +207,10 @@ const showDevicePicker = ref(true)
 const deviceSearch = ref('')
 const concurrency = ref(5)
 const requestTimeout = ref(30)
+const keepScreenshots = ref(false)
+const screenshotStoragePath = ref('')
+const preparing = ref(false)
+const preparingMessage = ref('')
 const starting = ref(false)
 const currentRun = ref<SceneRunRecord>()
 const tasks = ref<SceneRunTaskRecord[]>([])
@@ -229,28 +253,68 @@ const toggleDevice = (checked: boolean, device: Device) => {
   selectedIds.value = [...set]
 }
 
+const deviceDisplayName = (device: Device) => device.user_name || device.db_id || device.id
+
 const open = async (record: CustomSceneRecord) => {
   scene.value = record
   currentRun.value = undefined
   tasks.value = []
   selectedIds.value = []
   showDevicePicker.value = true
-  const manifest = JSON.parse(record.manifest) as SceneManifest
-  requestTimeout.value = manifest.requestTimeoutDefault || 30
-  const concurrencyResult = await ipc.invoke<string>(
-    CONFIG_EVENTS.GET_CONFIGS,
-    CONFIG_KEYS.CUSTOM_SCENE_CONCURRENCY
-  )
-  concurrency.value = Math.min(20, Math.max(1, Number(concurrencyResult.data) || 5))
-  const envResult = await ipc.invoke<SceneEnvironmentStatus>(
-    CUSTOM_SCENE_EVENTS.CHECK_ENVIRONMENT,
-    record.id
-  )
-  environment.value = envResult.data
+  keepScreenshots.value = false
+  environment.value = undefined
+  preparing.value = true
+  preparingMessage.value = '正在打开运行面板…'
   visible.value = true
+
+  try {
+    const manifest = JSON.parse(record.manifest) as SceneManifest
+    requestTimeout.value = manifest.requestTimeoutDefault || 30
+
+    preparingMessage.value = '正在加载运行参数…'
+    const [concurrencyResult, screenshotPathResult] = await Promise.all([
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.CUSTOM_SCENE_CONCURRENCY),
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.SCREENSHOT_STORAGE_PATH)
+    ])
+    concurrency.value = Math.min(20, Math.max(1, Number(concurrencyResult.data) || 5))
+    screenshotStoragePath.value = screenshotPathResult.data || ''
+
+    preparingMessage.value = '正在检查场景运行环境…'
+    const envResult = await ipc.invoke<SceneEnvironmentStatus>(
+      CUSTOM_SCENE_EVENTS.CHECK_ENVIRONMENT,
+      record.id
+    )
+    if (!envResult.success || !envResult.data) {
+      throw new Error(envResult.error || '场景环境检测失败')
+    }
+    environment.value = envResult.data
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    preparing.value = false
+    preparingMessage.value = ''
+  }
+}
+
+const selectScreenshotStoragePath = async () => {
+  const result = await ipc.invoke<string>(SHARED_EVENTS.SELECT_FILE, {
+    properties: ['openDirectory']
+  })
+  if (!result.success || !result.data) return
+  const saveResult = await ipc.invoke(CONFIG_EVENTS.SET_CONFIG, {
+    key: CONFIG_KEYS.SCREENSHOT_STORAGE_PATH,
+    value: result.data
+  })
+  if (!saveResult.success) {
+    ElMessage.error(saveResult.error || '保存截图路径失败')
+    return
+  }
+  screenshotStoragePath.value = result.data
 }
 
 const openExisting = async (run: SceneRunRecord) => {
+  preparing.value = false
+  preparingMessage.value = ''
   currentRun.value = run
   scene.value = undefined
   await refreshTasks()
@@ -274,7 +338,9 @@ const startRun = async () => {
         state: DeviceState.StateRunning
       })),
       concurrency: concurrency.value,
-      requestTimeout: requestTimeout.value
+      requestTimeout: requestTimeout.value,
+      keepScreenshots: keepScreenshots.value,
+      screenshotStoragePath: keepScreenshots.value ? screenshotStoragePath.value : undefined
     })
     if (!result.success || !result.data) throw new Error(result.error || '启动场景失败')
     currentRun.value = result.data
@@ -394,6 +460,10 @@ defineExpose({ open, openExisting })
   gap: 8px;
   margin-top: 12px;
 }
+.selected-device-tooltip {
+  display: inline-flex;
+  max-width: 100%;
+}
 .device-picker {
   margin-top: 14px;
   padding-top: 14px;
@@ -411,10 +481,71 @@ defineExpose({ open, openExisting })
   overflow-y: auto;
   align-items: start;
 }
+.device-option {
+  display: flex;
+  width: 126px;
+  min-height: 64px;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+  cursor: pointer;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.device-option-wrapper {
+  width: 126px;
+}
+.device-option:hover,
+.device-option.is-selected {
+  border-color: var(--el-color-primary);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5);
+}
+.device-option-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.device-option-info strong {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+}
 .run-options {
   display: flex;
   gap: 48px;
   margin-top: 16px;
+}
+.screenshot-options {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 14px;
+}
+.screenshot-path-row {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+}
+.screenshot-path-row :deep(.el-input) {
+  flex: 1;
+}
+.screenshot-path-label {
+  flex: 0 0 auto;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
 }
 .run-options :deep(.el-form-item) {
   margin-bottom: 0;

@@ -122,12 +122,22 @@ class QuestionBank:
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         LOGGER.info("共享题库初始化完成：path=%s", self.path)
 
-    def lookup(self, identity: QuestionIdentity) -> BankHit | None:
-        """优先按完整键查询，再按相同题干保守匹配可唯一映射的已确认答案。"""
+    def lookup(
+        self,
+        identity: QuestionIdentity,
+        update_mismatch: bool = True,
+    ) -> BankHit | None:
+        """优先按完整键查询，再按相同题干保守匹配已确认答案。
+
+        题干已经命中但历史答案无法映射到当前 OCR 选项时，会清除历史答案并
+        记录当前题目变体，让后续模型答案可以重新写回题库。答错反馈场景由工作流
+        绕过此方法，避免把正常的错误选项重试误判成 OCR 变体。
+        """
+        exact_unmapped: sqlite3.Row | None = None
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT question_key, answer_normalized, answer_status
+                SELECT *
                 FROM questions
                 WHERE question_key = ?
                 """,
@@ -148,24 +158,32 @@ class QuestionBank:
                     self._log_hit(hit)
                     return hit
                 LOGGER.warning(
-                    "题库完整键答案无法唯一映射到当前选项：key=%s answer=%s",
-                    identity.key,
+                    "题库完整题目命中但答案无法唯一映射到当前选项：answer=%s",
                     row["answer_normalized"],
                 )
-                return None
+                exact_unmapped = row
+                candidates = []
+            else:
+                candidates = connection.execute(
+                    """
+                    SELECT *
+                    FROM questions
+                    WHERE question_normalized = ?
+                      AND answer_status = 'confirmed'
+                      AND answer_normalized IS NOT NULL
+                      AND question_key <> ?
+                    ORDER BY updated_at DESC
+                    """,
+                    (identity.question_normalized, identity.key),
+                ).fetchall()
 
-            candidates = connection.execute(
-                """
-                SELECT question_key, answer_normalized
-                FROM questions
-                WHERE question_normalized = ?
-                  AND answer_status = 'confirmed'
-                  AND answer_normalized IS NOT NULL
-                  AND question_key <> ?
-                ORDER BY updated_at DESC
-                """,
-                (identity.question_normalized, identity.key),
-            ).fetchall()
+        if exact_unmapped is not None:
+            self._invalidate_unmapped_answers(
+                identity,
+                [exact_unmapped],
+                update_mismatch,
+            )
+            return None
 
         mapped = [
             hit
@@ -190,22 +208,27 @@ class QuestionBank:
             return hit
         if len(resolved) > 1:
             LOGGER.warning(
-                "题库相同题干存在冲突答案，拒绝二级匹配：key=%s "
-                "candidate_keys=%s",
-                identity.key,
-                [hit.key for hit in mapped],
+                "题库相同题干存在冲突答案，拒绝二级匹配：answers=%s",
+                [hit.answer_text for hit in mapped],
+            )
+            return None
+
+        if candidates:
+            self._invalidate_unmapped_answers(
+                identity,
+                candidates,
+                update_mismatch,
             )
             return None
 
         reason = (
-            "key_absent"
+            "question_absent"
             if row is None
             else f"exact_status_{row['answer_status'] or 'empty'}"
         )
         LOGGER.info(
-            "题库未命中，将由模型兜底：key=%s reason=%s question=%s "
+            "题库未命中，将由模型兜底：reason=%s question=%s "
             "options=%s normalized_candidates=%d",
-            identity.key,
             reason,
             identity.question_raw,
             list(identity.options_raw),
@@ -217,12 +240,105 @@ class QuestionBank:
     def _log_hit(hit: BankHit) -> None:
         """输出能区分完整键和题干二级匹配的命中日志。"""
         LOGGER.info(
-            "题库命中已确认答案：stored_key=%s match_type=%s "
+            "题库命中已确认答案：match_type=%s "
             "answer_index=%d answer=%s",
-            hit.key,
             hit.match_type,
             hit.answer_index,
             hit.answer_text,
+        )
+
+    def _invalidate_unmapped_answers(
+        self,
+        identity: QuestionIdentity,
+        rows: list[sqlite3.Row],
+        update_mismatch: bool,
+    ) -> None:
+        """失效无法映射的历史答案，并保存当前题目/选项变体。"""
+        bank_info = [
+            {
+                "question": row["question_raw"],
+                "options": _load_string_list(row["options_raw_json"]),
+                "answer": row["answer_raw"] or row["answer_normalized"],
+            }
+            for row in rows
+        ]
+        if not update_mismatch:
+            LOGGER.warning(
+                "题库题干命中但答案选项无法匹配：bank_info=%s "
+                "current_question=%s current_options=%s dry_run=true，未更新题库",
+                bank_info,
+                identity.question_raw,
+                list(identity.options_raw),
+            )
+            return
+
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            for row in rows:
+                connection.execute(
+                    """
+                    UPDATE questions
+                    SET answer_normalized=NULL, answer_raw=NULL,
+                        answer_index=NULL, answer_status=NULL, answer_source=NULL,
+                        confirmed_at=NULL, updated_at=?
+                    WHERE question_key=?
+                    """,
+                    (now, row["question_key"]),
+                )
+
+            existing = connection.execute(
+                "SELECT known_wrong_json, created_at FROM questions "
+                "WHERE question_key = ?",
+                (identity.key,),
+            ).fetchone()
+            wrong = set()
+            created_at = now
+            if existing is not None:
+                created_at = existing["created_at"]
+                try:
+                    wrong = set(json.loads(existing["known_wrong_json"]))
+                except (TypeError, json.JSONDecodeError):
+                    wrong = set()
+
+            connection.execute(
+                """
+                INSERT INTO questions (
+                    question_key, question_normalized, options_normalized_json,
+                    question_raw, options_raw_json, answer_normalized, answer_raw,
+                    answer_index, answer_status, answer_source, known_wrong_json,
+                    created_at, updated_at, confirmed_at
+                ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, NULL)
+                ON CONFLICT(question_key) DO UPDATE SET
+                    question_normalized=excluded.question_normalized,
+                    options_normalized_json=excluded.options_normalized_json,
+                    question_raw=excluded.question_raw,
+                    options_raw_json=excluded.options_raw_json,
+                    answer_normalized=NULL,
+                    answer_raw=NULL,
+                    answer_index=NULL,
+                    answer_status=NULL,
+                    answer_source=NULL,
+                    known_wrong_json=excluded.known_wrong_json,
+                    updated_at=excluded.updated_at,
+                    confirmed_at=NULL
+                """,
+                (
+                    identity.key,
+                    identity.question_normalized,
+                    json.dumps(sorted(identity.options_normalized), ensure_ascii=False),
+                    identity.question_raw,
+                    json.dumps(identity.options_raw, ensure_ascii=False),
+                    json.dumps(sorted(wrong), ensure_ascii=False),
+                    created_at,
+                    now,
+                ),
+            )
+        LOGGER.warning(
+            "题库题干命中但答案选项无法匹配，已失效旧答案并记录当前变体："
+            "bank_info=%s current_question=%s current_options=%s",
+            bank_info,
+            identity.question_raw,
+            list(identity.options_raw),
         )
 
     def known_wrong(self, identity: QuestionIdentity) -> set[str]:
@@ -242,8 +358,7 @@ class QuestionBank:
                 wrong.update(str(value) for value in json.loads(row["known_wrong_json"]))
             except (TypeError, json.JSONDecodeError):
                 LOGGER.warning(
-                    "题库错误答案字段损坏，跳过该变体：key=%s",
-                    row["question_key"],
+                    "题库错误答案字段损坏，跳过该变体",
                 )
         return wrong
 
@@ -311,8 +426,7 @@ class QuestionBank:
                 ),
             )
         LOGGER.info(
-            "题库暂存答案：key=%s answer_index=%d answer=%s source=%s",
-            identity.key,
+            "题库暂存答案：answer_index=%d answer=%s source=%s",
             answer_index,
             answer_raw,
             source,
@@ -332,7 +446,7 @@ class QuestionBank:
                 (now, now, key, answer_normalized),
             )
         confirmed = cursor.rowcount == 1
-        LOGGER.info("题库确认答案：key=%s confirmed=%s", key, confirmed)
+        LOGGER.info("题库确认答案：confirmed=%s", confirmed)
         return confirmed
 
     def mark_wrong(self, key: str, answer_normalized: str) -> None:
@@ -344,7 +458,7 @@ class QuestionBank:
                 (key,),
             ).fetchone()
             if row is None:
-                LOGGER.warning("题库中不存在待纠错题目：key=%s", key)
+                LOGGER.warning("题库中不存在待纠错题目")
                 return
             try:
                 wrong = set(json.loads(row["known_wrong_json"]))
@@ -362,8 +476,7 @@ class QuestionBank:
                 (json.dumps(sorted(wrong), ensure_ascii=False), now, key),
             )
         LOGGER.warning(
-            "题库已标记错误答案并清除缓存：key=%s answer=%s",
-            key,
+            "题库已标记错误答案并清除缓存：answer=%s",
             answer_normalized,
         )
 
@@ -453,3 +566,14 @@ def _map_bank_answer(
         identity.options_raw[index],
         match_type,
     )
+
+
+def _load_string_list(value: str | None) -> list[str]:
+    """读取题库 JSON 文本列表，损坏时返回可打印的兜底值。"""
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return [str(value)] if value else []
+    if not isinstance(parsed, list):
+        return [str(parsed)]
+    return [str(item) for item in parsed]

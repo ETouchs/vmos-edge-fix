@@ -1,6 +1,12 @@
 """哔哩哔哩转正答题任务的内部封装。"""
 
-from .answer_model import ModelAnswer, QuizAnswerModel, parse_generated_nickname
+from .answer_model import (
+    ModelAnswer,
+    NicknameJudgement,
+    QuizAnswerModel,
+    parse_generated_nickname,
+    parse_nickname_judgement,
+)
 from .captcha import MAX_CAPTCHA_ATTEMPTS, refresh_captcha, submit_captcha
 from .captcha_vision import (
     MATCH_PROMPT,
@@ -35,6 +41,7 @@ from .quiz import (
     has_captcha_trigger,
     next_retry_option_index,
     page_kind,
+    question_progress,
     quiz_payload,
     random_ocr_click_point,
 )
@@ -53,6 +60,7 @@ __all__ = [
     "CaptchaMatchResult",
     "CaptchaMatcher",
     "ModelAnswer",
+    "NicknameJudgement",
     "NicknameDialog",
     "QuestionBank",
     "QuestionIdentity",
@@ -73,8 +81,10 @@ __all__ = [
     "next_retry_option_index",
     "normalize_quiz_text",
     "page_kind",
+    "question_progress",
     "parse_captcha_match",
     "parse_generated_nickname",
+    "parse_nickname_judgement",
     "quiz_payload",
     "random_ocr_click_point",
     "random_pixel_click",

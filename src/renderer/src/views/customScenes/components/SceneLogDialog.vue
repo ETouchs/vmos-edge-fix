@@ -23,23 +23,25 @@
             <el-option label="INFO" value="INFO" />
             <el-option label="WARNING" value="WARNING" />
             <el-option label="ERROR" value="ERROR" />
-            <el-option label="stderr" value="[stderr]" />
+            <el-option label="stderr" value="stderr" />
           </el-select>
           <el-switch v-model="follow" active-text="跟随" />
-          <el-switch v-model="paused" active-text="暂停" @change="handlePauseChange" />
+          <el-switch v-model="autoWrap" active-text="自动换行" />
           <span class="toolbar-spacer" />
-          <el-button size="small" @click="copyLog">复制</el-button>
-          <el-button size="small" @click="exportLog">导出</el-button>
           <el-button size="small" @click="openDirectory">打开目录</el-button>
         </div>
-        <div ref="terminalRef" class="terminal" @scroll="handleScroll">
+        <div
+          ref="terminalRef"
+          :class="['terminal', { 'auto-wrap': autoWrap }]"
+          @scroll="handleScroll"
+        >
           <div
             v-for="(line, index) in filteredLines"
             :key="index"
             :class="lineClass(line)"
             class="log-line"
           >
-            {{ line }}
+            {{ line.text }}
           </div>
           <div v-if="filteredLines.length === 0" class="empty-log">暂无日志</div>
         </div>
@@ -50,7 +52,6 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
 import {
   CUSTOM_SCENE_EVENTS,
@@ -64,21 +65,50 @@ const tasks = ref<SceneRunTaskRecord[]>([])
 const selectedTaskId = ref('')
 const rawLog = ref('')
 const keyword = ref('')
-const level = ref('')
+const level = ref('INFO')
 const follow = ref(true)
-const paused = ref(false)
+const autoWrap = ref(true)
 const terminalRef = ref<HTMLElement>()
 let stopLogListener: (() => void) | null = null
 
+type LogSeverity = 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'
+type LogFilter = LogSeverity | 'stderr' | ''
+interface DisplayLogLine {
+  text: string
+  severity: LogSeverity
+  stream: SceneLogChunk['stream']
+}
+
+const severityRank: Record<LogSeverity, number> = {
+  DEBUG: 10,
+  INFO: 20,
+  WARNING: 30,
+  ERROR: 40
+}
+
+const parseLogLine = (line: string): DisplayLogLine => {
+  const streamMatch = line.match(/^\[(stdout|stderr)\]\s?/) as RegExpMatchArray | null
+  const stream = (streamMatch?.[1] || 'system') as SceneLogChunk['stream']
+  const text = streamMatch ? line.slice(streamMatch[0].length) : line
+  const levelMatch = text.match(/\b(DEBUG|INFO|WARNING|ERROR)\b/)
+  const severity = (stream === 'stderr' ? 'ERROR' : levelMatch?.[1] || 'INFO') as LogSeverity
+  return { text, severity, stream }
+}
+
 const filteredLines = computed(() => {
   const query = keyword.value.toLowerCase()
+  const selected = level.value as LogFilter
   return rawLog.value
     .split(/\r?\n/)
-    .filter(
-      (line) =>
-        (!level.value || line.includes(level.value)) &&
-        (!query || line.toLowerCase().includes(query))
-    )
+    .map(parseLogLine)
+    .filter((line) => {
+      const matchesStream = selected !== 'stderr' || line.stream === 'stderr'
+      const matchesLevel =
+        selected === '' ||
+        selected === 'stderr' ||
+        severityRank[line.severity] >= severityRank[selected as LogSeverity]
+      return matchesStream && matchesLevel && (!query || line.text.toLowerCase().includes(query))
+    })
     .slice(-5000)
 })
 
@@ -104,7 +134,6 @@ const open = async (taskList: SceneRunTaskRecord[], initialTaskId?: string) => {
   stopLogListener?.()
   stopLogListener = ipc.on<SceneLogChunk>(CUSTOM_SCENE_EVENTS.LOG_APPENDED, (chunk) => {
     if (chunk.taskId !== selectedTaskId.value) return
-    if (paused.value) return
     rawLog.value += `[${chunk.stream}] ${chunk.text}`
     if (follow.value) void scrollToBottom()
   })
@@ -123,35 +152,17 @@ const handleScroll = () => {
   if (element.scrollHeight - element.scrollTop - element.clientHeight > 32) follow.value = false
 }
 
-const copyLog = async () => {
-  await navigator.clipboard.writeText(filteredLines.value.join('\n'))
-  ElMessage.success('日志已复制')
-}
-
 const openDirectory = async () => {
   if (!selectedTaskId.value) return
   await ipc.invoke(CUSTOM_SCENE_EVENTS.OPEN_LOG_DIRECTORY, selectedTaskId.value)
 }
 
-const exportLog = async () => {
-  if (!selectedTaskId.value) return
-  const result = await ipc.invoke<string>(CUSTOM_SCENE_EVENTS.EXPORT_LOG, selectedTaskId.value)
-  if (!result.success) {
-    ElMessage.error(result.error || '日志导出失败')
-  } else if (result.data) {
-    ElMessage.success(`日志已导出：${result.data}`)
-  }
-}
-
-const handlePauseChange = async () => {
-  if (!paused.value) await loadLog()
-}
-
-const lineClass = (line: string) => ({
-  error: line.includes('ERROR') || line.startsWith('[stderr]'),
-  warning: line.includes('WARNING'),
-  debug: line.includes('DEBUG'),
-  system: line.startsWith('[system]')
+const lineClass = (line: DisplayLogLine) => ({
+  error: line.severity === 'ERROR',
+  warning: line.severity === 'WARNING',
+  info: line.severity === 'INFO',
+  debug: line.severity === 'DEBUG',
+  system: line.text.startsWith('[system]')
 })
 
 const statusText = (status: SceneTaskStatus) =>
@@ -244,21 +255,28 @@ defineExpose({ open })
     Monaco,
     Consolas,
     monospace;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.terminal.auto-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .log-line.error {
-  color: #fca5a5;
+  color: #ff6464;
 }
 .log-line.warning {
-  color: #fcd34d;
+  color: #9f6b00;
+}
+.log-line.info {
+  color: #32895b;
 }
 .log-line.debug {
-  color: #93c5fd;
+  color: #8a8a00;
 }
 .log-line.system {
-  color: #a7f3d0;
+  color: #32895b;
 }
 .empty-log {
   color: #6b7280;
