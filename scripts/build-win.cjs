@@ -16,10 +16,14 @@ const prebuildInstall = require.resolve('prebuild-install/bin.js', {
 const electronBuilder = require.resolve('electron-builder/cli.js', {
   paths: [projectDir]
 })
+const electronRebuild = require.resolve('@electron/rebuild/lib/cli.js', {
+  paths: [path.dirname(electronBuilder)]
+})
 
 let activeChild
 let nativeBackup
 let tempDir
+let cleanupDone = false
 
 function run(command, args, cwd = projectDir) {
   return new Promise((resolve, reject) => {
@@ -36,13 +40,15 @@ function run(command, args, cwd = projectDir) {
       if (code === 0) {
         resolve()
       } else {
-        reject(new Error(`${command} 执行失败${signal ? `，信号：${signal}` : `，退出码：${code}`}`))
+        reject(
+          new Error(`${command} 执行失败${signal ? `，信号：${signal}` : `，退出码：${code}`}`)
+        )
       }
     })
   })
 }
 
-function restoreMacNativeModule() {
+function restoreHostNativeModule() {
   if (nativeBackup && fs.existsSync(nativeBackup)) {
     fs.copyFileSync(nativeBackup, nativeModule)
   }
@@ -63,9 +69,17 @@ function assertWindowsX64Module() {
 }
 
 function cleanup() {
-  restoreMacNativeModule()
-  if (tempDir) {
-    fs.rmSync(tempDir, { recursive: true, force: true })
+  if (cleanupDone) return
+  cleanupDone = true
+  try {
+    restoreHostNativeModule()
+  } catch (error) {
+    console.error('恢复当前平台 better-sqlite3 原生模块失败：', error)
+    process.exitCode = 1
+  } finally {
+    if (tempDir) {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   }
 }
 
@@ -78,9 +92,24 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     process.exit(signal === 'SIGINT' ? 130 : 143)
   })
 }
+process.once('exit', cleanup)
 
 async function main() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+
+  // 先强制恢复当前 Mac 的 Electron 原生模块，避免上一次跨平台打包留下 Windows 二进制。
+  await run(process.execPath, [
+    electronRebuild,
+    '--force',
+    '--which-module',
+    'better-sqlite3',
+    '--arch',
+    process.arch,
+    '--version',
+    electronVersion,
+    '--module-dir',
+    projectDir
+  ])
 
   // 先构建 TypeScript/Vite 和随安装包分发的 Python 场景资源。
   await run(npm, ['run', 'build:pack'])
@@ -105,12 +134,7 @@ async function main() {
     assertWindowsX64Module()
 
     // 原生模块已准备好，禁止 electron-builder 再次重建并污染本机依赖。
-    await run(process.execPath, [
-      electronBuilder,
-      '--win',
-      '--x64',
-      '--config.npmRebuild=false'
-    ])
+    await run(process.execPath, [electronBuilder, '--win', '--x64', '--config.npmRebuild=false'])
   } finally {
     cleanup()
   }
