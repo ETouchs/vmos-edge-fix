@@ -10,7 +10,13 @@ import zipfile
 from pathlib import Path
 
 from bilibili.quiz.main import parse_arguments
-from tools.build_scene import ROOT, SceneBuildError, build_scene, validate_template
+from tools.build_scene import (
+    ROOT,
+    SceneBuildError,
+    build_scene,
+    parse_config_form,
+    validate_template,
+)
 from vmos_helper import build_control_base_url
 
 
@@ -48,6 +54,15 @@ class ScenePackagingTest(unittest.TestCase):
                 manifest["validationHook"],
                 "payload/bilibili/quiz/validate_hook.py",
             )
+            self.assertEqual(manifest["configForm"]["schemaVersion"], 1)
+            form_paths = {
+                field["path"]
+                for group in manifest["configForm"]["groups"]
+                for field in group["fields"]
+            }
+            self.assertIn("answer_model.api_key", form_paths)
+            self.assertIn("execution.retry_interval_range", form_paths)
+            self.assertNotIn("payload/bilibili/quiz/config.form.yaml", names)
             self.assertIn("payload/bilibili/quiz/validate_hook.py", names)
             for name, expected in checksums.items():
                 self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(), expected)
@@ -74,6 +89,49 @@ class ScenePackagingTest(unittest.TestCase):
             hashlib.sha256(modified).hexdigest(),
             checksums["config.template.yaml"],
         )
+
+    def test_config_form_must_cover_template_and_match_default_types(self) -> None:
+        """表单遗漏模板叶子或声明错误类型时必须拒绝构建。"""
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            directory_path = Path(directory)
+            form_path = directory_path / "config.form.yaml"
+            relative_form = form_path.relative_to(ROOT).as_posix()
+            template = {"execution": {"dry_run": False, "count": 1}}
+            form_path.write_text(
+                """schema_version: 1
+groups:
+  - id: execution
+    label: 执行
+    fields:
+      - path: execution.dry_run
+        label: 试运行
+        type: boolean
+        widget: switch
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(SceneBuildError, "缺少模板字段"):
+                parse_config_form({"config_form": relative_form}, template)
+
+            form_path.write_text(
+                """schema_version: 1
+groups:
+  - id: execution
+    label: 执行
+    fields:
+      - path: execution.dry_run
+        label: 试运行
+        type: string
+        widget: text
+      - path: execution.count
+        label: 次数
+        type: integer
+        widget: number
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(SceneBuildError, "默认值与声明类型不一致"):
+                parse_config_form({"config_form": relative_form}, template)
 
     def test_runtime_parameters_keep_ipv6_and_device_values_independent(self) -> None:
         """每个进程从参数读取设备值，IPv6 只在 URL 构造层添加方括号。"""

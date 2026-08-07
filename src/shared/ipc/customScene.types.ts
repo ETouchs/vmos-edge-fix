@@ -5,6 +5,7 @@ export const CUSTOM_SCENE_EVENTS = {
   IMPORT: 'customScene:import',
   DELETE: 'customScene:delete',
   READ_CONFIG: 'customScene:readConfig',
+  READ_CONFIG_TEMPLATE: 'customScene:readConfigTemplate',
   READ_PENDING_CONFIG: 'customScene:readPendingConfig',
   SAVE_CONFIG: 'customScene:saveConfig',
   CONFIRM_CONFIG: 'customScene:confirmConfig',
@@ -47,6 +48,51 @@ export interface SceneManifest {
   resourceHook: string | null
   validationHook: string | null
   resources: SceneResourceManifest[]
+  configForm: SceneConfigFormManifest | null
+}
+
+export type SceneConfigFieldType = 'string' | 'integer' | 'number' | 'boolean' | 'number_range'
+
+export type SceneConfigFieldWidget =
+  | 'text'
+  | 'password'
+  | 'url'
+  | 'path'
+  | 'number'
+  | 'switch'
+  | 'select'
+  | 'number_range'
+
+export interface SceneConfigFieldOption {
+  label: string
+  value: string | number
+}
+
+export interface SceneConfigFormField {
+  path: string
+  label: string
+  description: string
+  type: SceneConfigFieldType
+  widget: SceneConfigFieldWidget
+  nullable: boolean
+  minimum: number | null
+  maximum: number | null
+  step: number | null
+  unit: string
+  placeholder: string
+  options: SceneConfigFieldOption[]
+}
+
+export interface SceneConfigFormGroup {
+  id: string
+  label: string
+  description: string
+  fields: SceneConfigFormField[]
+}
+
+export interface SceneConfigFormManifest {
+  schemaVersion: 1
+  groups: SceneConfigFormGroup[]
 }
 
 export interface SceneResourceViewerColumn {

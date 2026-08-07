@@ -12,6 +12,7 @@
 ├── tools/build_scene.py      # 场景资源包构建工具
 └── bilibili/quiz/
     ├── helper/               # B 站转正答题专用协议和工作流
+    ├── config.form.yaml      # 桌面端通用可视化配置表单声明
     ├── config.template.yaml  # 不含设备和密钥的配置模板
     ├── main.py               # 场景唯一运行入口
     ├── resource_hook.py      # 题库查看、导入、导出固定 Hook
@@ -47,6 +48,11 @@ cp bilibili/quiz/config.template.yaml bilibili/quiz/config.yaml
 4. `question_bank.path` 默认在配置文件同级创建共享 SQLite 题库。
 
 设备 ID、主机地址和 VMOS 请求超时属于单次运行参数，不写入 YAML。
+
+场景通过 `config.form.yaml` 声明配置分组、字段类型、控件和显示说明。桌面端按声明生成
+可视化表单，并只读预览最终 YAML；实际保存仍由场景 `validate_hook.py` 校验。配置字段
+结构变化时必须提升 `scene.yaml` 的 `config_version`，客户端会用新版模板带入兼容旧值并
+要求用户确认合并。
 
 普通题由 RapidOCR 提取文字，先查询题库，未命中才调用文本模型。验证码只把本地
 裁剪并编号后的候选卡片组合图编码为 `data:image/png;base64,...` 发送给

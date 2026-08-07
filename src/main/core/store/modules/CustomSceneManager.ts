@@ -19,6 +19,8 @@ import type {
   SceneResourcePayload,
   SceneResourceView,
   SceneEnvironmentStatus,
+  SceneConfigFormManifest,
+  SceneConfigFormField,
   SceneManifest,
   ViewSceneResourcePayload
 } from '@shared/ipc/customScene.types'
@@ -184,6 +186,13 @@ export class CustomSceneManager extends BaseManager {
         if (comparison === 0 && !payload.allowReinstall) {
           throw new Error(`场景 ${manifest.id} 的 ${manifest.version} 版本已安装`)
         }
+        const existingManifest = this.getManifest(existing)
+        if (
+          existing.configVersion === manifest.configVersion &&
+          this.configFormStructureChanged(existingManifest.configForm, manifest.configForm)
+        ) {
+          throw new Error('场景配置字段结构已变化，请提升 scene.yaml 的 config_version 后重新构建')
+        }
       }
 
       const sceneRoot = path.join(this.scenesRoot, manifest.id)
@@ -258,6 +267,12 @@ export class CustomSceneManager extends BaseManager {
   public readConfig(sceneId: string): string {
     const scene = this.getScene(sceneId)
     return fs.readFileSync(scene.configPath, 'utf-8')
+  }
+
+  public readConfigTemplate(sceneId: string): string {
+    const scene = this.getScene(sceneId)
+    const manifest = this.getManifest(scene)
+    return fs.readFileSync(safeSceneJoin(scene.installPath, manifest.configTemplate), 'utf-8')
   }
 
   public readPendingConfig(sceneId: string): string {
@@ -694,6 +709,7 @@ export class CustomSceneManager extends BaseManager {
       throw new Error('manifest.json 字段 icon 无效')
     }
     const resources = this.validateResources(manifest.resources)
+    const configForm = this.validateConfigForm(manifest.configForm)
     const resourceHook =
       manifest.resourceHook === null || manifest.resourceHook === undefined
         ? null
@@ -743,8 +759,165 @@ export class CustomSceneManager extends BaseManager {
       requestTimeoutDefault: Number(manifest.requestTimeoutDefault),
       resourceHook,
       validationHook,
-      resources
+      resources,
+      configForm
     }
+  }
+
+  /** 校验场景包内的通用配置表单声明，避免渲染端接收不受支持的控件结构。 */
+  private validateConfigForm(value: unknown): SceneConfigFormManifest | null {
+    if (value === null || value === undefined) return null
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('manifest.json 字段 configForm 必须是对象或 null')
+    }
+    const form = value as Record<string, unknown>
+    if (form.schemaVersion !== 1 || !Array.isArray(form.groups) || form.groups.length === 0) {
+      throw new Error('manifest.json 配置表单版本或分组无效')
+    }
+
+    const groupIds = new Set<string>()
+    const fieldPaths = new Set<string>()
+    const widgetTypes: Record<string, string[]> = {
+      text: ['string'],
+      password: ['string'],
+      url: ['string'],
+      path: ['string'],
+      number: ['integer', 'number'],
+      switch: ['boolean'],
+      select: ['string', 'integer', 'number'],
+      number_range: ['number_range']
+    }
+    const groups = form.groups.map((item, groupIndex) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`manifest.json configForm.groups[${groupIndex}] 必须是对象`)
+      }
+      const group = item as Record<string, unknown>
+      const id = String(group.id || '')
+      const label = String(group.label || '').trim()
+      if (!/^[a-z][a-z0-9_]*$/.test(id) || groupIds.has(id) || !label) {
+        throw new Error(`manifest.json configForm.groups[${groupIndex}] 的 ID 或名称无效`)
+      }
+      if (!Array.isArray(group.fields) || group.fields.length === 0) {
+        throw new Error(`manifest.json configForm.groups[${groupIndex}] 缺少字段`)
+      }
+      groupIds.add(id)
+      const fields = group.fields.map((fieldItem, fieldIndex) => {
+        const prefix = `manifest.json configForm.groups[${groupIndex}].fields[${fieldIndex}]`
+        if (!fieldItem || typeof fieldItem !== 'object' || Array.isArray(fieldItem)) {
+          throw new Error(`${prefix} 必须是对象`)
+        }
+        const field = fieldItem as Record<string, unknown>
+        const fieldPath = String(field.path || '')
+        const fieldLabel = String(field.label || '').trim()
+        const fieldType = String(field.type || '')
+        const widget = String(field.widget || '')
+        if (
+          !/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(fieldPath) ||
+          fieldPath.split('.', 1)[0] !== id ||
+          fieldPaths.has(fieldPath) ||
+          !fieldLabel
+        ) {
+          throw new Error(`${prefix} 的路径或名称无效`)
+        }
+        if (!widgetTypes[widget]?.includes(fieldType)) {
+          throw new Error(`${prefix} 的字段类型与控件不兼容`)
+        }
+        if (typeof field.nullable !== 'boolean') throw new Error(`${prefix}.nullable 无效`)
+        const minimum = this.optionalFiniteNumber(field.minimum, `${prefix}.minimum`)
+        const maximum = this.optionalFiniteNumber(field.maximum, `${prefix}.maximum`)
+        const step = this.optionalFiniteNumber(field.step, `${prefix}.step`)
+        if (minimum !== null && maximum !== null && maximum < minimum) {
+          throw new Error(`${prefix} 的 maximum 不能小于 minimum`)
+        }
+        if (step !== null && step <= 0) throw new Error(`${prefix}.step 必须大于 0`)
+        const rawOptions = field.options
+        if (!Array.isArray(rawOptions)) throw new Error(`${prefix}.options 必须是列表`)
+        const optionValues = new Set<string | number>()
+        const options = rawOptions.map((optionItem, optionIndex) => {
+          if (!optionItem || typeof optionItem !== 'object' || Array.isArray(optionItem)) {
+            throw new Error(`${prefix}.options[${optionIndex}] 必须是对象`)
+          }
+          const option = optionItem as Record<string, unknown>
+          const optionLabel = String(option.label || '').trim()
+          const optionValue = option.value
+          const optionTypeMatches =
+            (fieldType === 'string' && typeof optionValue === 'string') ||
+            (fieldType === 'integer' &&
+              typeof optionValue === 'number' &&
+              Number.isInteger(optionValue)) ||
+            (fieldType === 'number' &&
+              typeof optionValue === 'number' &&
+              Number.isFinite(optionValue))
+          if (
+            !optionLabel ||
+            !optionTypeMatches ||
+            optionValues.has(optionValue as string | number)
+          ) {
+            throw new Error(`${prefix}.options[${optionIndex}] 无效`)
+          }
+          optionValues.add(optionValue as string | number)
+          return { label: optionLabel, value: optionValue as string | number }
+        })
+        if (
+          (widget === 'select' && options.length === 0) ||
+          (widget !== 'select' && options.length)
+        ) {
+          throw new Error(`${prefix} 的 select 控件与 options 不匹配`)
+        }
+        fieldPaths.add(fieldPath)
+        return {
+          path: fieldPath,
+          label: fieldLabel,
+          description: typeof field.description === 'string' ? field.description.trim() : '',
+          type: fieldType,
+          widget,
+          nullable: field.nullable,
+          minimum,
+          maximum,
+          step,
+          unit: typeof field.unit === 'string' ? field.unit.trim() : '',
+          placeholder: typeof field.placeholder === 'string' ? field.placeholder.trim() : '',
+          options
+        } as SceneConfigFormField
+      })
+      return {
+        id,
+        label,
+        description: typeof group.description === 'string' ? group.description.trim() : '',
+        fields
+      }
+    })
+    return { schemaVersion: 1, groups }
+  }
+
+  private optionalFiniteNumber(value: unknown, field: string): number | null {
+    if (value === null || value === undefined) return null
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${field} 必须是数字`)
+    return value
+  }
+
+  /**
+   * 比较会影响 YAML 值兼容性的表单结构。
+   * 首次补充可视化声明不改变原 YAML，因此旧包没有表单时不要求提升配置版本。
+   */
+  private configFormStructureChanged(
+    previous: SceneConfigFormManifest | null,
+    next: SceneConfigFormManifest | null
+  ): boolean {
+    if (!previous || !next) return false
+    const signature = (form: SceneConfigFormManifest) =>
+      form.groups
+        .flatMap((group) => group.fields)
+        .map((field) => ({
+          path: field.path,
+          type: field.type,
+          nullable: field.nullable,
+          minimum: field.minimum,
+          maximum: field.maximum,
+          options: field.options.map((option) => option.value)
+        }))
+        .sort((left, right) => left.path.localeCompare(right.path))
+    return JSON.stringify(signature(previous)) !== JSON.stringify(signature(next))
   }
 
   private validateResources(value: unknown): SceneResourceManifest[] {

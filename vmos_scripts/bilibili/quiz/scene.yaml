@@ -2,13 +2,14 @@ schema_version: 1
 id: bilibili.quiz
 name: B站转正答题
 description: 自动完成 B 站转正答题流程
-version: 1.6.2
+version: 1.6.3
 sdk_version: 1.0.0
 config_version: 4
 
 python: ">=3.10"
 entry: bilibili/quiz/main.py
 config_template: bilibili/quiz/config.template.yaml
+config_form: bilibili/quiz/config.form.yaml
 request_timeout_default: 30
 
 resources:

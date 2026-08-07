@@ -53,6 +53,11 @@ export function registerCustomSceneHandlers(): void {
     data: customSceneManager.readConfig(sceneId)
   }))
 
+  handle<string, string>(CUSTOM_SCENE_EVENTS.READ_CONFIG_TEMPLATE, async (sceneId) => ({
+    success: true,
+    data: customSceneManager.readConfigTemplate(sceneId)
+  }))
+
   handle<string, string>(CUSTOM_SCENE_EVENTS.READ_PENDING_CONFIG, async (sceneId) => ({
     success: true,
     data: customSceneManager.readPendingConfig(sceneId)

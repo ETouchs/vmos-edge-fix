@@ -20,6 +20,27 @@ SCENE_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)+$")
 RESOURCE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 RESOURCE_EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9]{1,16}$")
 RESOURCE_ACTIONS = {"view", "import", "export"}
+CONFIG_FIELD_TYPES = {"string", "integer", "number", "boolean", "number_range"}
+CONFIG_WIDGETS = {
+    "text",
+    "password",
+    "url",
+    "path",
+    "number",
+    "switch",
+    "select",
+    "number_range",
+}
+CONFIG_WIDGET_TYPES = {
+    "text": {"string"},
+    "password": {"string"},
+    "url": {"string"},
+    "path": {"string"},
+    "number": {"integer", "number"},
+    "switch": {"boolean"},
+    "select": {"string", "integer", "number"},
+    "number_range": {"number_range"},
+}
 VERSION_PATTERN = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*)"
@@ -221,6 +242,218 @@ def parse_resources(descriptor: dict[str, Any]) -> list[dict[str, Any]]:
     return resources
 
 
+def _template_leaves(value: Any, path: str = "") -> dict[str, Any]:
+    """展开配置模板的固定标量叶子；首版表单不支持数组或动态对象。"""
+    if not isinstance(value, dict):
+        raise SceneBuildError("config.template.yaml 根节点必须是对象")
+    leaves: dict[str, Any] = {}
+    for raw_key, item in value.items():
+        if not isinstance(raw_key, str) or not raw_key:
+            raise SceneBuildError("config.template.yaml 的字段名必须是非空字符串")
+        child_path = f"{path}.{raw_key}" if path else raw_key
+        if isinstance(item, dict):
+            leaves.update(_template_leaves(item, child_path))
+        elif isinstance(item, list):
+            raise SceneBuildError(f"配置表单首版不支持数组字段：{child_path}")
+        else:
+            leaves[child_path] = item
+    return leaves
+
+
+def _matches_config_type(value: Any, field_type: str, nullable: bool) -> bool:
+    """判断模板默认值是否与表单字段声明一致。"""
+    if value is None:
+        return nullable
+    if field_type == "boolean":
+        return type(value) is bool
+    if field_type == "integer":
+        return type(value) is int
+    if field_type == "number":
+        return not isinstance(value, bool) and isinstance(value, (int, float))
+    if field_type in {"string", "number_range"}:
+        return isinstance(value, str)
+    return False
+
+
+def _validate_number_range(value: str, field_path: str) -> tuple[float, float]:
+    """校验并解析“最小值,最大值”格式的数值区间。"""
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) != 2 or not all(parts):
+        raise SceneBuildError(f"配置字段 {field_path} 的默认值必须是“最小值,最大值”")
+    try:
+        minimum, maximum = (float(part) for part in parts)
+    except ValueError as exc:
+        raise SceneBuildError(f"配置字段 {field_path} 的区间包含非法数字") from exc
+    if maximum < minimum:
+        raise SceneBuildError(f"配置字段 {field_path} 的区间最大值不能小于最小值")
+    return minimum, maximum
+
+
+def parse_config_form(
+    descriptor: dict[str, Any], template: dict[str, Any]
+) -> tuple[dict[str, Any] | None, Path | None]:
+    """读取并规范化场景配置表单，确保它完整覆盖模板的固定叶子字段。"""
+    form_value = descriptor.get("config_form")
+    if form_value is None:
+        return None, None
+    if not isinstance(form_value, str) or not form_value.strip():
+        raise SceneBuildError("scene.yaml 字段 config_form 必须是非空路径")
+    form_path = resolve_root_path(form_value.strip(), "config_form")
+    if not form_path.is_file():
+        raise SceneBuildError("config_form 必须指向文件")
+    form = load_yaml(form_path)
+    if set(form) != {"schema_version", "groups"} or form.get("schema_version") != 1:
+        raise SceneBuildError("config.form.yaml 仅支持 schema_version: 1 和 groups 字段")
+    raw_groups = form.get("groups")
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise SceneBuildError("config.form.yaml groups 必须是非空列表")
+
+    template_leaves = _template_leaves(template)
+    declared_paths: set[str] = set()
+    group_ids: set[str] = set()
+    groups: list[dict[str, Any]] = []
+    for group_index, raw_group in enumerate(raw_groups):
+        prefix = f"groups[{group_index}]"
+        if not isinstance(raw_group, dict):
+            raise SceneBuildError(f"{prefix} 必须是对象")
+        expected_group = {"id", "label", "description", "fields"}
+        unknown_group = sorted(set(raw_group) - expected_group)
+        if unknown_group:
+            raise SceneBuildError(f"{prefix} 包含未知字段：{unknown_group}")
+        group_id = require_string(raw_group, "id")
+        label = require_string(raw_group, "label")
+        description = str(raw_group.get("description") or "").strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", group_id) or group_id in group_ids:
+            raise SceneBuildError(f"{prefix}.id 格式无效或重复")
+        group_ids.add(group_id)
+        raw_fields = raw_group.get("fields")
+        if not isinstance(raw_fields, list) or not raw_fields:
+            raise SceneBuildError(f"{prefix}.fields 必须是非空列表")
+
+        fields: list[dict[str, Any]] = []
+        for field_index, raw_field in enumerate(raw_fields):
+            field_prefix = f"{prefix}.fields[{field_index}]"
+            if not isinstance(raw_field, dict):
+                raise SceneBuildError(f"{field_prefix} 必须是对象")
+            expected_field = {
+                "path",
+                "label",
+                "description",
+                "type",
+                "widget",
+                "nullable",
+                "minimum",
+                "maximum",
+                "step",
+                "unit",
+                "placeholder",
+                "options",
+            }
+            unknown_field = sorted(set(raw_field) - expected_field)
+            if unknown_field:
+                raise SceneBuildError(f"{field_prefix} 包含未知字段：{unknown_field}")
+            field_path = require_string(raw_field, "path")
+            field_label = require_string(raw_field, "label")
+            field_type = require_string(raw_field, "type")
+            widget = require_string(raw_field, "widget")
+            if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+", field_path):
+                raise SceneBuildError(f"{field_prefix}.path 格式无效")
+            if field_path.split(".", 1)[0] != group_id:
+                raise SceneBuildError(f"配置字段 {field_path} 必须属于分组 {group_id}")
+            if field_path in declared_paths:
+                raise SceneBuildError(f"配置字段路径重复：{field_path}")
+            if field_path not in template_leaves:
+                raise SceneBuildError(f"配置字段不存在于模板：{field_path}")
+            if field_type not in CONFIG_FIELD_TYPES or widget not in CONFIG_WIDGETS:
+                raise SceneBuildError(f"配置字段 {field_path} 的类型或控件无效")
+            if field_type not in CONFIG_WIDGET_TYPES[widget]:
+                raise SceneBuildError(f"配置字段 {field_path} 的类型与控件不兼容")
+
+            nullable = raw_field.get("nullable", False)
+            if type(nullable) is not bool:
+                raise SceneBuildError(f"{field_prefix}.nullable 必须是布尔值")
+            default = template_leaves[field_path]
+            if not _matches_config_type(default, field_type, nullable):
+                raise SceneBuildError(f"配置字段 {field_path} 的模板默认值与声明类型不一致")
+
+            minimum = raw_field.get("minimum")
+            maximum = raw_field.get("maximum")
+            step = raw_field.get("step")
+            for key, value in (("minimum", minimum), ("maximum", maximum), ("step", step)):
+                if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                ):
+                    raise SceneBuildError(f"{field_prefix}.{key} 必须是数字")
+            if minimum is not None and maximum is not None and maximum < minimum:
+                raise SceneBuildError(f"配置字段 {field_path} 的 maximum 不能小于 minimum")
+            if step is not None and step <= 0:
+                raise SceneBuildError(f"配置字段 {field_path} 的 step 必须大于 0")
+            if field_type not in {"integer", "number", "number_range"} and any(
+                value is not None for value in (minimum, maximum, step)
+            ):
+                raise SceneBuildError(f"非数值字段 {field_path} 不得声明数值范围或步长")
+
+            numeric_defaults: list[float] = []
+            if default is not None and field_type in {"integer", "number"}:
+                numeric_defaults = [float(default)]
+            elif default is not None and field_type == "number_range":
+                numeric_defaults = list(_validate_number_range(default, field_path))
+            if minimum is not None and any(value < minimum for value in numeric_defaults):
+                raise SceneBuildError(f"配置字段 {field_path} 的默认值小于 minimum")
+            if maximum is not None and any(value > maximum for value in numeric_defaults):
+                raise SceneBuildError(f"配置字段 {field_path} 的默认值大于 maximum")
+
+            raw_options = raw_field.get("options", [])
+            options: list[dict[str, Any]] = []
+            if widget == "select":
+                if not isinstance(raw_options, list) or not raw_options:
+                    raise SceneBuildError(f"配置字段 {field_path} 的 select 必须声明 options")
+                option_values: list[Any] = []
+                for option_index, option in enumerate(raw_options):
+                    if not isinstance(option, dict) or set(option) != {"label", "value"}:
+                        raise SceneBuildError(
+                            f"{field_prefix}.options[{option_index}] 必须包含 label 和 value"
+                        )
+                    option_label = require_string(option, "label")
+                    option_value = option["value"]
+                    if not _matches_config_type(option_value, field_type, False):
+                        raise SceneBuildError(f"配置字段 {field_path} 的选项值类型错误")
+                    if option_value in option_values:
+                        raise SceneBuildError(f"配置字段 {field_path} 的选项值重复")
+                    option_values.append(option_value)
+                    options.append({"label": option_label, "value": option_value})
+                if default is not None and default not in option_values:
+                    raise SceneBuildError(f"配置字段 {field_path} 的默认值不在 options 中")
+            elif raw_options:
+                raise SceneBuildError(f"非 select 字段 {field_path} 不得声明 options")
+
+            declared_paths.add(field_path)
+            fields.append(
+                {
+                    "path": field_path,
+                    "label": field_label,
+                    "description": str(raw_field.get("description") or "").strip(),
+                    "type": field_type,
+                    "widget": widget,
+                    "nullable": nullable,
+                    "minimum": minimum,
+                    "maximum": maximum,
+                    "step": step,
+                    "unit": str(raw_field.get("unit") or "").strip(),
+                    "placeholder": str(raw_field.get("placeholder") or "").strip(),
+                    "options": options,
+                }
+            )
+        groups.append(
+            {"id": group_id, "label": label, "description": description, "fields": fields}
+        )
+
+    missing = sorted(set(template_leaves) - declared_paths)
+    if missing:
+        raise SceneBuildError(f"配置表单缺少模板字段：{missing}")
+    return {"schemaVersion": 1, "groups": groups}, form_path
+
+
 def sha256(data: bytes) -> str:
     """返回内容的小写 SHA-256。"""
     return hashlib.sha256(data).hexdigest()
@@ -319,6 +552,11 @@ def build_scene(scene_dir: Path) -> Path:
         validation_hook = f"payload/{validation_hook_path.relative_to(ROOT).as_posix()}"
     validate_python(payload_files)
     validate_template(config_template_path)
+    template = load_yaml(config_template_path)
+    config_form, config_form_path = parse_config_form(descriptor, template)
+    if config_form_path is not None:
+        excluded_from_payload.add(config_form_path.resolve())
+        payload_files = [path for path in payload_files if path.resolve() not in excluded_from_payload]
 
     requirements_path = ROOT / "requirements.txt"
     if not requirements_path.is_file():
@@ -363,6 +601,7 @@ def build_scene(scene_dir: Path) -> Path:
         "resourceHook": resource_hook,
         "validationHook": validation_hook,
         "resources": resources,
+        "configForm": config_form,
     }
     if re.fullmatch(r">=\d+\.\d+", manifest["python"]) is None:
         raise SceneBuildError("scene.yaml 字段 python 必须使用 >=主版本.次版本 格式")
