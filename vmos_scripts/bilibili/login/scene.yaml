@@ -2,7 +2,7 @@ schema_version: 1
 id: bilibili.login
 name: B站登录滑块验证
 description: 识别 B 站登录滑块验证码并按缺口水平位移完成滑动
-version: 1.0.0
+version: 1.1.0
 sdk_version: 1.0.0
 config_version: 1
 
@@ -15,4 +15,5 @@ include:
   - bilibili/__init__.py
   - bilibili/helper
   - bilibili/login
+  - common_helper
   - vmos_helper

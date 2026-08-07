@@ -15,7 +15,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bilibili.helper import BilibiliApp  # noqa: E402
-from bilibili.login.helper import LoginConfig, SliderCaptchaDetector, load_config  # noqa: E402
+from bilibili.login.helper import LoginConfig, load_config  # noqa: E402
+from common_helper import CaptchaSolver, CaptchaType, SliderCaptchaResult  # noqa: E402
 from vmos_helper import ControlApiClient, build_control_base_url  # noqa: E402
 
 
@@ -105,35 +106,36 @@ def run(config: LoginConfig, runtime_device: RuntimeDevice) -> int:
             time.sleep(config.navigation.delay)
 
     screenshot = device.screenshot_png()
-    layout = SliderCaptchaDetector().detect(screenshot)
-    if layout.confidence < config.captcha.min_confidence:
+    result = CaptchaSolver().solve(screenshot, CaptchaType.SLIDER)
+    assert isinstance(result, SliderCaptchaResult)
+    if result.confidence < config.captcha.min_confidence:
         raise RuntimeError(
             "滑块缺口匹配分数低于安全阈值，拒绝滑动："
-            f"confidence={layout.confidence:.3f} "
+            f"confidence={result.confidence:.3f} "
             f"required={config.captcha.min_confidence:.3f}"
         )
     if config.execution.dry_run:
         logging.info(
             "dry-run 仅输出识别结果，不执行滑动：start=%s end=%s "
             "target=%s refresh=%s",
-            layout.slider_start,
-            layout.slider_end,
-            layout.target_center,
-            layout.refresh_point,
+            result.start,
+            result.end,
+            result.target_point,
+            result.refresh_point,
         )
         return 0
 
     logging.info(
         "执行登录验证码滑动：start=%s end=%s duration_ms=%d",
-        layout.slider_start,
-        layout.slider_end,
+        result.start,
+        result.end,
         config.swipe.duration_ms,
     )
     device.swipe(
-        layout.slider_start[0],
-        layout.slider_start[1],
-        layout.slider_end[0],
-        layout.slider_end[1],
+        result.start[0],
+        result.start[1],
+        result.end[0],
+        result.end[1],
         config.swipe.duration_ms,
     )
     logging.info("登录验证码滑动接口调用成功")

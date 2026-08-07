@@ -17,15 +17,13 @@ if __package__ in (None, ""):
 
 from bilibili.helper import BilibiliApp  # noqa: E402
 from bilibili.quiz.helper import (  # noqa: E402
-    CaptchaLayoutDetector,
-    CaptchaMatcher,
     QuestionBank,
     QuizAnswerModel,
     load_config,
 )
 from bilibili.quiz.helper.config import QuizConfig  # noqa: E402
 from bilibili.quiz.helper.workflow import QuizWorkflow  # noqa: E402
-from common_helper import DashScopeImageModel, create_ocr_engine  # noqa: E402
+from common_helper import CaptchaSolver, DashScopeImageModel, create_ocr_engine  # noqa: E402
 from vmos_helper import ControlApiClient, build_control_base_url  # noqa: E402
 
 
@@ -119,9 +117,12 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
         model=config.captcha_model.name,
         timeout=config.captcha_model.timeout,
     )
-    captcha_matcher = CaptchaMatcher(captcha_image_model)
-    captcha_detector = CaptchaLayoutDetector()
     ocr_engine = create_ocr_engine()
+    captcha_solver = CaptchaSolver(
+        captcha_image_model,
+        ocr_engine,
+        config.ocr.min_score,
+    )
     try:
         question_bank: QuestionBank | None = QuestionBank(
             config.question_bank.path
@@ -171,8 +172,7 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
         config,
         ocr_engine,
         answer_model,
-        captcha_detector,
-        captcha_matcher,
+        captcha_solver,
         question_bank,
     )
     workflow.navigate_to_quiz()

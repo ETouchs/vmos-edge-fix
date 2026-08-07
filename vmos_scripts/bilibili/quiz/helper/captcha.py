@@ -6,7 +6,7 @@ import logging
 import random
 import time
 
-from bilibili.quiz.helper.captcha_vision import (
+from common_helper.captcha.click import (
     CaptchaLayout,
     CaptchaMatchResult,
     random_pixel_click,

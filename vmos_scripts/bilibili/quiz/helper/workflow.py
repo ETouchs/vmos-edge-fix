@@ -15,11 +15,7 @@ from bilibili.quiz.helper.captcha import (
     refresh_captcha,
     submit_captcha,
 )
-from bilibili.quiz.helper.captcha_vision import (
-    CaptchaLayout,
-    CaptchaLayoutDetector,
-    CaptchaMatcher,
-)
+from common_helper.captcha.click import CaptchaLayout
 from bilibili.quiz.helper.config import QuizConfig
 from bilibili.quiz.helper.question_bank import (
     QuestionBank,
@@ -45,7 +41,14 @@ from bilibili.quiz.helper.timing import (
     wait_page_transition,
     wait_random_interval,
 )
-from common_helper import OcrLine, png_size, run_ocr
+from common_helper import (
+    CaptchaSolver,
+    CaptchaType,
+    ClickCaptchaResult,
+    OcrLine,
+    png_size,
+    run_ocr,
+)
 from vmos_helper import ControlApiClient
 
 
@@ -72,8 +75,7 @@ class QuizWorkflow:
         config: QuizConfig,
         ocr_engine: Any,
         answer_model: QuizAnswerModel,
-        captcha_detector: CaptchaLayoutDetector,
-        captcha_matcher: CaptchaMatcher,
+        captcha_solver: CaptchaSolver,
         question_bank: QuestionBank | None,
     ) -> None:
         self.app = app
@@ -81,8 +83,7 @@ class QuizWorkflow:
         self.config = config
         self.ocr_engine = ocr_engine
         self.answer_model = answer_model
-        self.captcha_detector = captcha_detector
-        self.captcha_matcher = captcha_matcher
+        self.captcha_solver = captcha_solver
         self.question_bank = question_bank
         self.answered_count = 0
         self.pending: PendingAnswer | None = None
@@ -466,7 +467,9 @@ class QuizWorkflow:
             return None
 
         try:
-            layout = self.captcha_detector.detect(image, lines)
+            solution = self.captcha_solver.solve(image, CaptchaType.CLICK)
+            assert isinstance(solution, ClickCaptchaResult)
+            layout = solution.layout
         except RuntimeError as exc:
             self.captcha_attempt_count += 1
             LOGGER.warning(
@@ -527,7 +530,7 @@ class QuizWorkflow:
 
         self.captcha_attempt_count += 1
         try:
-            result, _ = self.captcha_matcher.match(layout)
+            result = solution.match_result
         except RuntimeError as exc:
             refreshed = refresh_captcha(
                 layout,
@@ -657,7 +660,9 @@ class QuizWorkflow:
             kind = page_kind(lines, height)
             if kind != "captcha":
                 raise RuntimeError(f"最新页面类型不是验证码：type={kind}")
-            layout = self.captcha_detector.detect(image, lines)
+            solution = self.captcha_solver.solve(image, CaptchaType.CLICK)
+            assert isinstance(solution, ClickCaptchaResult)
+            layout = solution.layout
         except RuntimeError:
             raise
         except Exception as exc:

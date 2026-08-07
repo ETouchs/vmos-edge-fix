@@ -1,13 +1,30 @@
-"""与具体应用无关的公共脚本能力。"""
+"""与具体应用无关的公共脚本能力。
 
-from .image_model import (
+具体实现按 ``vision`` 与 ``captcha`` 能力分包；跨场景使用时优先从本模块导入，
+避免业务代码依赖内部目录结构。
+"""
+
+from .vision import (
     DashScopeImageModel,
     ImageModelResponse,
+    OcrLine,
+    create_ocr_engine,
     image_sha256,
     png_data_url,
     png_size,
+    run_ocr,
 )
-from .image_ocr import OcrLine, create_ocr_engine, run_ocr
+from .captcha import (
+    CAPTCHA_TEXT_MAP,
+    CaptchaSolver,
+    CaptchaType,
+    ClickCaptchaResult,
+    ClickPointResult,
+    SliderCaptchaResult,
+    matches_captcha_text,
+    normalize_captcha_text,
+)
+
 __all__ = [
     "DashScopeImageModel",
     "ImageModelResponse",
@@ -17,4 +34,12 @@ __all__ = [
     "png_data_url",
     "png_size",
     "run_ocr",
+    "CAPTCHA_TEXT_MAP",
+    "CaptchaSolver",
+    "CaptchaType",
+    "ClickCaptchaResult",
+    "ClickPointResult",
+    "SliderCaptchaResult",
+    "matches_captcha_text",
+    "normalize_captcha_text",
 ]

@@ -45,7 +45,13 @@ from bilibili.quiz.resource_hook import (
     view_question_bank,
 )
 from bilibili.quiz.validate_hook import validate_config
-from common_helper import OcrLine, png_data_url
+from common_helper import (
+    CaptchaType,
+    ClickCaptchaResult,
+    ClickPointResult,
+    OcrLine,
+    png_data_url,
+)
 from tools.build_scene import ROOT
 
 
@@ -583,6 +589,44 @@ class FakeCaptchaMatcher:
         )
 
 
+class FakeCaptchaSolver:
+    """组合固定布局和匹配结果，模拟统一验证码服务。"""
+
+    def __init__(self, layout: CaptchaLayout, matcher: FakeCaptchaMatcher) -> None:
+        self.layout = layout
+        self.matcher = matcher
+
+    def solve(self, image: bytes, captcha_type: CaptchaType) -> ClickCaptchaResult:
+        self.matcher.calls += 1
+        match_result = CaptchaMatchResult(
+            0.99,
+            (
+                CaptchaMatch(0, "C2", 0.99),
+                CaptchaMatch(1, "C1", 0.99),
+            ),
+            "测试匹配",
+        )
+        candidates = {item.candidate_id: item for item in self.layout.candidates}
+        return ClickCaptchaResult(
+            CaptchaType.CLICK,
+            tuple(
+                ClickPointResult(
+                    match.order,
+                    match.candidate_id,
+                    candidates[match.candidate_id].anchor,
+                    match.confidence,
+                )
+                for match in match_result.matches
+            ),
+            match_result.confidence,
+            (580, 895),
+            (130, 890),
+            self.layout.digest,
+            self.layout,
+            match_result,
+        )
+
+
 class WorkflowCaptchaTest(unittest.TestCase):
     """验证验证码页面复核、业务确认与失败刷新闭环。"""
 
@@ -604,8 +648,7 @@ class WorkflowCaptchaTest(unittest.TestCase):
             config,
             object(),
             FakeAnswerModel(),  # type: ignore[arg-type]
-            FakeCaptchaDetector(layout),  # type: ignore[arg-type]
-            matcher,  # type: ignore[arg-type]
+            FakeCaptchaSolver(layout, matcher),  # type: ignore[arg-type]
             None,
         )
         return workflow, device, matcher, layout
@@ -647,14 +690,16 @@ class WorkflowCaptchaTest(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIsNone(repeated)
         self.assertEqual(refresh.call_count, 2)
-        self.assertEqual(matcher.calls, 0)
+        # 统一服务先计算当前摘要再进入业务拒绝分支；实际 CaptchaMatcher 会按
+        # digest 命中内存缓存，不会重复请求外部视觉模型。
+        self.assertEqual(matcher.calls, 2)
         self.assertEqual(device.clicks, [])
         self.assertIsNone(workflow.pending_captcha_digest)
 
     def test_recapture_rejects_changed_digest(self) -> None:
         workflow, device, _, _ = self._workflow()
         changed = fake_captcha_layout("changed-digest")
-        workflow.captcha_detector = FakeCaptchaDetector(changed)  # type: ignore[assignment]
+        workflow.captcha_solver.layout = changed  # type: ignore[attr-defined]
         device.screenshots.append(b"latest-png")
         with (
             patch(
@@ -715,7 +760,6 @@ class WorkflowQuestionTest(unittest.TestCase):
             config,
             object(),
             model,  # type: ignore[arg-type]
-            DummyCaptcha(),  # type: ignore[arg-type]
             DummyCaptcha(),  # type: ignore[arg-type]
             bank,
         )
