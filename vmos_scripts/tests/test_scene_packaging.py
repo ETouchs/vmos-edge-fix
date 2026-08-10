@@ -90,6 +90,24 @@ class ScenePackagingTest(unittest.TestCase):
             checksums["config.template.yaml"],
         )
 
+    def test_bilibili_login_package_exposes_runtime_contract_without_tests(self) -> None:
+        """接码登录包必须携带表单与校验 Hook，但不能打入本地测试入口。"""
+        package_path = build_scene(ROOT / "bilibili" / "login")
+        with zipfile.ZipFile(package_path) as archive:
+            names = set(archive.namelist())
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["name"], "BI站接码登录")
+            self.assertEqual(manifest["version"], "2.1.7")
+            self.assertEqual(manifest["configVersion"], 3)
+            self.assertEqual(
+                manifest["validationHook"],
+                "payload/bilibili/login/validate_hook.py",
+            )
+            self.assertEqual(manifest["configForm"]["schemaVersion"], 1)
+            self.assertIn("payload/bilibili/login/main.py", names)
+            self.assertNotIn("payload/bilibili/login/test.py", names)
+            self.assertNotIn("config.yaml", names)
+
     def test_config_form_must_cover_template_and_match_default_types(self) -> None:
         """表单遗漏模板叶子或声明错误类型时必须拒绝构建。"""
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:

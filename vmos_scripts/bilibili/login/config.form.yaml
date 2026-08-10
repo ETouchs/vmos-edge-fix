@@ -1,0 +1,238 @@
+schema_version: 1
+groups:
+  - id: navigation
+    label: 页面导航
+    description: 控制应用启动、弹窗处理、生日和国家列表滚动。
+    fields:
+      - path: navigation.start_delay
+        label: 启动等待
+        description: 按包名启动 B 站后等待页面稳定的时间。
+        type: number
+        widget: number
+        minimum: 0
+        step: 0.5
+        unit: 秒
+      - path: navigation.page_delay
+        label: 页面动作等待
+        description: 点击页面控件后等待页面稳定的时间。
+        type: number
+        widget: number
+        minimum: 0
+        step: 0.5
+        unit: 秒
+      - path: navigation.input_delay
+        label: 输入等待
+        description: 设置手机号后等待输入框更新的时间；短信验证码提交前始终至少等待 2 秒。
+        type: number
+        widget: number
+        minimum: 0
+        step: 0.5
+        unit: 秒
+      - path: navigation.node_wait_timeout
+        label: 节点等待超时
+        description: 查找无障碍节点的最长等待时间。
+        type: integer
+        widget: number
+        minimum: 0
+        step: 500
+        unit: 毫秒
+      - path: navigation.country_scroll_limit
+        label: 国家滚动上限
+        description: 找不到目标国家时最多滚动列表的次数。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 次
+      - path: navigation.birthday_year_range
+        label: 生日年份范围
+        description: 随机生日可使用的最小和最大年份。
+        type: number_range
+        widget: number_range
+        minimum: 1900
+        maximum: 2100
+        step: 1
+        unit: 年
+
+  - id: ocr
+    label: OCR 识别
+    description: 用于页面分类和验证码文案判断。
+    fields:
+      - path: ocr.min_score
+        label: 最低置信度
+        description: 低于该分数的 OCR 文字不参与页面分类。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+
+  - id: captcha_model
+    label: 点选验证码模型
+    description: 只处理点选验证码的小型候选卡片组合图。
+    fields:
+      - path: captcha_model.api_key
+        label: API Key
+        description: 留空时读取 DASHSCOPE_API_KEY。
+        type: string
+        widget: password
+        placeholder: 留空则使用环境变量
+      - path: captcha_model.base_url
+        label: 接口地址
+        description: DashScope Workspace API 地址。
+        type: string
+        widget: url
+      - path: captcha_model.name
+        label: 模型名称
+        description: 用于验证码字形匹配的视觉模型名称。
+        type: string
+        widget: text
+      - path: captcha_model.timeout
+        label: 请求超时
+        description: 单次视觉模型请求的最长等待时间。
+        type: number
+        widget: number
+        minimum: 0.1
+        step: 1
+        unit: 秒
+
+  - id: captcha
+    label: 验证码行为
+    description: 控制点选和滑块验证码的安全阈值。
+    fields:
+      - path: captcha.min_confidence
+        label: 整体最低置信度
+        description: 低于阈值时不执行验证码动作。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+      - path: captcha.min_match_confidence
+        label: 单点最低置信度
+        description: 点选验证码任一目标低于阈值时不点击。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+      - path: captcha.max_attempts
+        label: 验证码轮数
+        description: 同一次登录提交允许处理的最大验证码轮数。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 轮
+      - path: captcha.click_interval
+        label: 点选间隔
+        description: 每个验证码目标点击后等待多久再执行下一次点击或确认。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 60
+        step: 0.1
+        unit: 秒
+      - path: captcha.swipe_duration_ms
+        label: 滑动时长
+        description: 滑块验证码从起点移动到终点的时间。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 100
+        unit: 毫秒
+      - path: captcha.click_jitter
+        label: 点击随机偏移
+        description: 点选坐标相对识别锚点的最大偏移。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 像素
+
+  - id: sms
+    label: Grizzly SMS
+    description: 接码认证、轮询和换号限制，服务固定为 zs。
+    fields:
+      - path: sms.api_key
+        label: API Key
+        description: 留空时读取 GRIZZLY_SMS_API_KEY。
+        type: string
+        widget: password
+        placeholder: 留空则使用环境变量
+      - path: sms.request_timeout
+        label: 请求超时
+        description: 单次 Grizzly API 请求最长等待时间。
+        type: number
+        widget: number
+        minimum: 0.1
+        step: 1
+        unit: 秒
+      - path: sms.poll_interval
+        label: 轮询间隔
+        description: 未收到验证码时两次状态查询之间的等待时间。
+        type: number
+        widget: number
+        minimum: 0.1
+        step: 0.5
+        unit: 秒
+      - path: sms.poll_attempts
+        label: 单轮轮询次数
+        description: 每轮最多查询短信状态的次数。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 次
+      - path: sms.verification_round_limit
+        label: 验证轮数
+        description: 单个号码允许发送或重发短信的最大轮数。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 轮
+      - path: sms.number_retry_limit
+        label: 换号次数
+        description: 当前号码失败后允许重新获取号码的次数。
+        type: integer
+        widget: number
+        minimum: 0
+        step: 1
+        unit: 次
+
+  - id: execution
+    label: 执行方式
+    description: 控制安全试运行和随机行为。
+    fields:
+      - path: execution.dry_run
+        label: 安全试运行
+        description: 只识别并记录下一步计划，不取号、不点击、不输入。
+        type: boolean
+        widget: switch
+      - path: execution.random_seed
+        label: 随机种子
+        description: 未设置时每次使用不同生日和点击偏移序列。
+        type: integer
+        widget: number
+        nullable: true
+        step: 1
+
+  - id: logging
+    label: 日志
+    description: 控制场景输出到 stdout 的日志详细程度。
+    fields:
+      - path: logging.level
+        label: 日志级别
+        description: DEBUG 最详细，ERROR 仅输出错误。
+        type: string
+        widget: select
+        options:
+          - label: DEBUG
+            value: DEBUG
+          - label: INFO
+            value: INFO
+          - label: WARNING
+            value: WARNING
+          - label: ERROR
+            value: ERROR

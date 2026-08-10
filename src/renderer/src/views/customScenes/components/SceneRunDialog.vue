@@ -85,6 +85,13 @@
         </div>
       </section>
 
+      <slot
+        v-if="scene"
+        name="runtime-form"
+        :scene="scene"
+        :register="registerRuntimeFormController"
+      />
+
       <div class="run-options">
         <el-form-item label="请求超时">
           <el-input-number v-model="requestTimeout" :min="1" :max="600" />
@@ -198,6 +205,10 @@ import {
   type SceneTaskStatus
 } from '@shared/ipc/customScene.types'
 import SceneLogDialog from './SceneLogDialog.vue'
+import type {
+  RegisterSceneRunForm,
+  SceneRunFormController
+} from '@renderer/components/vmos_scripts/types'
 
 const visible = ref(false)
 const scene = ref<CustomSceneRecord>()
@@ -215,6 +226,7 @@ const starting = ref(false)
 const currentRun = ref<SceneRunRecord>()
 const tasks = ref<SceneRunTaskRecord[]>([])
 const logDialogRef = ref<InstanceType<typeof SceneLogDialog>>()
+const runtimeFormController = ref<SceneRunFormController>()
 const { treeData } = useCloudTree()
 
 const allRunningDevices = computed(() => {
@@ -266,6 +278,7 @@ const open = async (record: CustomSceneRecord) => {
   preparing.value = true
   preparingMessage.value = '正在打开运行面板…'
   visible.value = true
+  runtimeFormController.value?.reset()
 
   try {
     const manifest = JSON.parse(record.manifest) as SceneManifest
@@ -325,6 +338,8 @@ const startRun = async () => {
   if (!scene.value || !environment.value?.ok || selectedDevices.value.length === 0) return
   starting.value = true
   try {
+    await runtimeFormController.value?.validate()
+    const runtimeParameters = runtimeFormController.value?.getRuntimeParameters()
     await ipc.invoke(CONFIG_EVENTS.SET_CONFIG, {
       key: CONFIG_KEYS.CUSTOM_SCENE_CONCURRENCY,
       value: String(concurrency.value)
@@ -340,7 +355,8 @@ const startRun = async () => {
       concurrency: concurrency.value,
       requestTimeout: requestTimeout.value,
       keepScreenshots: keepScreenshots.value,
-      screenshotStoragePath: keepScreenshots.value ? screenshotStoragePath.value : undefined
+      screenshotStoragePath: keepScreenshots.value ? screenshotStoragePath.value : undefined,
+      runtimeParameters
     })
     if (!result.success || !result.data) throw new Error(result.error || '启动场景失败')
     currentRun.value = result.data
@@ -350,6 +366,10 @@ const startRun = async () => {
   } finally {
     starting.value = false
   }
+}
+
+const registerRuntimeFormController: RegisterSceneRunForm = (controller) => {
+  runtimeFormController.value = controller || undefined
 }
 
 const refreshTasks = async () => {

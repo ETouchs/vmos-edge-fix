@@ -1,6 +1,7 @@
 import { app, dialog } from 'electron'
 import crypto from 'crypto'
 import fs from 'fs'
+import https from 'https'
 import path from 'path'
 import { pipeline } from 'stream/promises'
 import { spawn, spawnSync } from 'child_process'
@@ -22,10 +23,12 @@ import type {
   SceneConfigFormManifest,
   SceneConfigFormField,
   SceneManifest,
+  SceneRunFormData,
   ViewSceneResourcePayload
 } from '@shared/ipc/customScene.types'
 import { logger } from '../../logger'
 import { compareSceneSemver, safeSceneJoin } from './ScenePackageUtils'
+import { parseGrizzlyCountries } from '@shared/utils/grizzlyCountries'
 
 const MAX_ARCHIVE_SIZE = 500 * 1024 * 1024
 const MAX_UNCOMPRESSED_SIZE = 1024 * 1024 * 1024
@@ -40,6 +43,8 @@ const SUPPORTED_SCENE_SDK_MAJOR = 1
 const SCENE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)+$/
 const VERSION_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const GRIZZLY_API_URL = 'https://api.grizzlysms.com/stubs/handler_api.php'
+const GRIZZLY_RESPONSE_LIMIT = 1024 * 1024
 const DEPENDENCY_CHECK_SCRIPT = String.raw`
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -151,6 +156,35 @@ export class CustomSceneManager extends BaseManager {
       throw new Error(
         `场景 ${scene.id} 的清单损坏：${error instanceof Error ? error.message : error}`
       )
+    }
+  }
+
+  /**
+   * 加载桌面端运行表单需要的只读数据。
+   *
+   * API Key 仅在主进程读取并用于请求，不会返回给渲染进程或写入日志。
+   */
+  public async loadRunFormData(sceneId: string): Promise<SceneRunFormData> {
+    if (sceneId !== 'bilibili.login') throw new Error(`场景没有运行表单数据源：${sceneId}`)
+    const scene = this.getScene(sceneId)
+    const parsed = yaml.load(fs.readFileSync(scene.configPath, 'utf-8'))
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.sms)) {
+      throw new Error('登录场景配置缺少 sms 节点')
+    }
+    const configuredKey = typeof parsed.sms.api_key === 'string' ? parsed.sms.api_key.trim() : ''
+    const apiKey = configuredKey || String(process.env.GRIZZLY_SMS_API_KEY || '').trim()
+    if (!apiKey) {
+      throw new Error('未配置 Grizzly SMS API Key，请编辑场景配置或设置 GRIZZLY_SMS_API_KEY')
+    }
+    const requestTimeout = normalizeRuntimeFormTimeout(parsed.sms.request_timeout)
+    const [balanceRaw, countriesRaw] = await Promise.all([
+      requestGrizzly(apiKey, 'getBalance', requestTimeout),
+      requestGrizzly(apiKey, 'getCountries', requestTimeout)
+    ])
+    return {
+      balance: parseGrizzlyBalance(balanceRaw),
+      service: { code: 'zs', name: 'bilibili' },
+      countries: parseGrizzlyCountries(countriesRaw)
     }
   }
 
@@ -1226,6 +1260,70 @@ function listFiles(root: string): string[] {
     else if (entry.isFile()) files.push(target)
   }
   return files
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeRuntimeFormTimeout(value: unknown): number {
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds) || seconds <= 0) return 15_000
+  return Math.min(60_000, Math.max(1_000, Math.round(seconds * 1000)))
+}
+
+/** 调用 Grizzly 只读接口；错误信息不包含查询字符串，避免泄露 API Key。 */
+function requestGrizzly(apiKey: string, action: string, timeoutMs: number): Promise<string> {
+  const url = new URL(GRIZZLY_API_URL)
+  url.searchParams.set('api_key', apiKey)
+  url.searchParams.set('action', action)
+  return new Promise((resolve, reject) => {
+    const request = https.get(
+      url,
+      {
+        headers: {
+          Accept: 'application/json, text/plain;q=0.9',
+          'User-Agent': 'VMOS-Edge-Desktop'
+        }
+      },
+      (response) => {
+        let body = ''
+        response.setEncoding('utf-8')
+        response.on('data', (chunk: string) => {
+          body += chunk
+          if (Buffer.byteLength(body, 'utf-8') > GRIZZLY_RESPONSE_LIMIT) {
+            request.destroy(new Error('Grizzly SMS 响应超过 1 MB'))
+          }
+        })
+        response.on('end', () => {
+          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+            reject(new Error(`Grizzly SMS ${action} 请求失败：HTTP ${response.statusCode || 0}`))
+            return
+          }
+          const trimmed = body.trim()
+          if (!trimmed) {
+            reject(new Error(`Grizzly SMS ${action} 返回空响应`))
+            return
+          }
+          if (/^(?:BAD_KEY|BAD_ACTION|SERVICE_UNAVAILABLE_REGION)/i.test(trimmed)) {
+            reject(new Error(`Grizzly SMS ${action} 返回错误：${trimmed}`))
+            return
+          }
+          resolve(trimmed)
+        })
+      }
+    )
+    request.setTimeout(timeoutMs, () =>
+      request.destroy(new Error(`Grizzly SMS ${action} 请求超时`))
+    )
+    request.on('error', (error) => reject(error))
+  })
+}
+
+function parseGrizzlyBalance(raw: string): string {
+  const match = raw.match(/^ACCESS_BALANCE:([+-]?\d+(?:\.\d+)?)$/i)
+  if (!match) throw new Error(`Grizzly SMS getBalance 返回格式无效：${raw.slice(0, 120)}`)
+  return match[1]
 }
 
 function satisfiesPython(version: string, requirement: string): boolean {

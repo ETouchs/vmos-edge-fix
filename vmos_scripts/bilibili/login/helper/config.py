@@ -1,4 +1,4 @@
-"""登录滑块验证码场景 YAML 配置的严格加载与校验。"""
+"""BI 站接码登录场景 YAML 配置的严格加载与校验。"""
 
 from __future__ import annotations
 
@@ -12,47 +12,81 @@ LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 
 @dataclass(frozen=True)
 class NavigationConfig:
-    """B 站启动方式和截图前等待配置。"""
+    """应用启动、页面等待、生日和国家列表滚动参数。"""
 
-    start_app: bool
-    delay: float
+    start_delay: float
+    page_delay: float
+    input_delay: float
+    node_wait_timeout: int
+    country_scroll_limit: int
+    birthday_year_range: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class OcrConfig:
+    """RapidOCR 页面与验证码文案识别门槛。"""
+
+    min_score: float
+
+
+@dataclass(frozen=True)
+class CaptchaModelConfig:
+    """点选验证码使用的 DashScope 视觉模型配置。"""
+
+    api_key: str
+    base_url: str
+    name: str
+    timeout: float
 
 
 @dataclass(frozen=True)
 class CaptchaConfig:
-    """滑块缺口识别的质量门槛。"""
+    """点选、滑块验证码的安全阈值和设备动作参数。"""
 
     min_confidence: float
+    min_match_confidence: float
+    max_attempts: int
+    click_interval: float
+    swipe_duration_ms: int
+    click_jitter: int
 
 
 @dataclass(frozen=True)
-class SwipeConfig:
-    """验证码直线滑动参数。"""
+class SmsConfig:
+    """Grizzly SMS 认证、轮询和换号限制。"""
 
-    duration_ms: int
+    api_key: str
+    request_timeout: float
+    poll_interval: float
+    poll_attempts: int
+    verification_round_limit: int
+    number_retry_limit: int
 
 
 @dataclass(frozen=True)
 class ExecutionConfig:
-    """场景是否只识别记录而不操作设备。"""
+    """安全试运行与可重复随机参数。"""
 
     dry_run: bool
+    random_seed: int | None
 
 
 @dataclass(frozen=True)
 class LoggingConfig:
-    """场景日志等级。"""
+    """场景日志级别。"""
 
     level: str
 
 
 @dataclass(frozen=True)
 class LoginConfig:
-    """B 站登录滑块验证码场景的完整配置。"""
+    """BI 站接码登录场景的完整不可变配置。"""
 
     navigation: NavigationConfig
+    ocr: OcrConfig
+    captcha_model: CaptchaModelConfig
     captcha: CaptchaConfig
-    swipe: SwipeConfig
+    sms: SmsConfig
     execution: ExecutionConfig
     logging: LoggingConfig
 
@@ -70,6 +104,13 @@ def _keys(value: dict[str, Any], path: str, expected: set[str]) -> None:
         raise RuntimeError(f"配置项 {path} 缺少字段：{missing}")
     if unknown:
         raise RuntimeError(f"配置项 {path} 存在未知字段：{unknown}")
+
+
+def _string(value: dict[str, Any], key: str, path: str) -> str:
+    item = value[key]
+    if not isinstance(item, str):
+        raise RuntimeError(f"配置项 {path}.{key} 必须是字符串")
+    return item.strip()
 
 
 def _bool(value: dict[str, Any], key: str, path: str) -> bool:
@@ -93,64 +134,181 @@ def _int(value: dict[str, Any], key: str, path: str) -> int:
     return item
 
 
+def _optional_int(value: dict[str, Any], key: str, path: str) -> int | None:
+    item = value[key]
+    if item is None:
+        return None
+    if type(item) is not int:
+        raise RuntimeError(f"配置项 {path}.{key} 必须是整数或 null")
+    return item
+
+
+def _year_range(value: dict[str, Any], key: str, path: str) -> tuple[int, int]:
+    item = value[key]
+    if not isinstance(item, str):
+        raise RuntimeError(f"配置项 {path}.{key} 必须是“最小值,最大值”字符串")
+    parts = [part.strip() for part in item.split(",")]
+    try:
+        if len(parts) != 2 or not all(parts):
+            raise ValueError
+        minimum, maximum = (int(part) for part in parts)
+    except ValueError as exc:
+        raise RuntimeError(f"配置项 {path}.{key} 必须包含两个整数年份") from exc
+    if minimum < 1900 or maximum > 2100 or maximum < minimum:
+        raise RuntimeError(f"配置项 {path}.{key} 必须满足 1900 <= 最小年份 <= 最大年份 <= 2100")
+    return minimum, maximum
+
+
+def _bounded(value: float, path: str, minimum: float, maximum: float) -> float:
+    if not minimum <= value <= maximum:
+        raise RuntimeError(f"配置项 {path} 必须在 {minimum} 到 {maximum} 之间")
+    return value
+
+
 def load_config(path: Path) -> LoginConfig:
-    """读取登录场景 YAML，并返回经过字段、类型和范围校验的配置。"""
+    """读取登录 YAML，并拒绝缺失、未知、错误类型和越界配置。"""
     try:
         import yaml
     except ImportError as exc:
         raise RuntimeError("未安装 PyYAML，请先安装 requirements.txt") from exc
     config_path = path.expanduser().resolve()
     try:
-        root = _mapping(
-            yaml.safe_load(config_path.read_text(encoding="utf-8")),
-            "root",
-        )
+        root = _mapping(yaml.safe_load(config_path.read_text(encoding="utf-8")), "root")
     except OSError as exc:
         raise RuntimeError(f"无法读取配置文件 {config_path}：{exc}") from exc
     except yaml.YAMLError as exc:
         raise RuntimeError(f"配置文件不是合法 YAML：{config_path}；{exc}") from exc
 
-    _keys(root, "root", {"navigation", "captcha", "swipe", "execution", "logging"})
-    navigation_data = _mapping(root["navigation"], "navigation")
-    _keys(navigation_data, "navigation", {"start_app", "delay"})
-    navigation = NavigationConfig(
-        _bool(navigation_data, "start_app", "navigation"),
-        _number(navigation_data, "delay", "navigation"),
+    _keys(
+        root,
+        "root",
+        {"navigation", "ocr", "captcha_model", "captcha", "sms", "execution", "logging"},
     )
-    if navigation.delay < 0:
-        raise RuntimeError("配置项 navigation.delay 不能小于 0")
+
+    navigation_data = _mapping(root["navigation"], "navigation")
+    _keys(
+        navigation_data,
+        "navigation",
+        {
+            "start_delay",
+            "page_delay",
+            "input_delay",
+            "node_wait_timeout",
+            "country_scroll_limit",
+            "birthday_year_range",
+        },
+    )
+    navigation = NavigationConfig(
+        _number(navigation_data, "start_delay", "navigation"),
+        _number(navigation_data, "page_delay", "navigation"),
+        _number(navigation_data, "input_delay", "navigation"),
+        _int(navigation_data, "node_wait_timeout", "navigation"),
+        _int(navigation_data, "country_scroll_limit", "navigation"),
+        _year_range(navigation_data, "birthday_year_range", "navigation"),
+    )
+    if min(navigation.start_delay, navigation.page_delay, navigation.input_delay) < 0:
+        raise RuntimeError("navigation 的等待时间不能小于 0")
+    if navigation.node_wait_timeout < 0:
+        raise RuntimeError("配置项 navigation.node_wait_timeout 不能小于 0")
+    if navigation.country_scroll_limit < 1:
+        raise RuntimeError("配置项 navigation.country_scroll_limit 必须大于 0")
+
+    ocr_data = _mapping(root["ocr"], "ocr")
+    _keys(ocr_data, "ocr", {"min_score"})
+    ocr = OcrConfig(_bounded(_number(ocr_data, "min_score", "ocr"), "ocr.min_score", 0, 1))
+
+    model_data = _mapping(root["captcha_model"], "captcha_model")
+    _keys(model_data, "captcha_model", {"api_key", "base_url", "name", "timeout"})
+    model = CaptchaModelConfig(
+        _string(model_data, "api_key", "captcha_model"),
+        _string(model_data, "base_url", "captcha_model"),
+        _string(model_data, "name", "captcha_model"),
+        _number(model_data, "timeout", "captcha_model"),
+    )
+    if not model.base_url.startswith(("http://", "https://")):
+        raise RuntimeError("配置项 captcha_model.base_url 必须是 HTTP 或 HTTPS 地址")
+    if not model.name or model.timeout <= 0:
+        raise RuntimeError("captcha_model.name 不能为空且 timeout 必须大于 0")
 
     captcha_data = _mapping(root["captcha"], "captcha")
-    _keys(captcha_data, "captcha", {"min_confidence"})
-    captcha = CaptchaConfig(
-        _number(captcha_data, "min_confidence", "captcha")
+    _keys(
+        captcha_data,
+        "captcha",
+        {
+            "min_confidence",
+            "min_match_confidence",
+            "max_attempts",
+            "click_interval",
+            "swipe_duration_ms",
+            "click_jitter",
+        },
     )
-    if not 0 <= captcha.min_confidence <= 1:
-        raise RuntimeError("配置项 captcha.min_confidence 必须在 0 到 1 之间")
+    captcha = CaptchaConfig(
+        _bounded(_number(captcha_data, "min_confidence", "captcha"), "captcha.min_confidence", 0, 1),
+        _bounded(
+            _number(captcha_data, "min_match_confidence", "captcha"),
+            "captcha.min_match_confidence",
+            0,
+            1,
+        ),
+        _int(captcha_data, "max_attempts", "captcha"),
+        _bounded(
+            _number(captcha_data, "click_interval", "captcha"),
+            "captcha.click_interval",
+            0,
+            60,
+        ),
+        _int(captcha_data, "swipe_duration_ms", "captcha"),
+        _int(captcha_data, "click_jitter", "captcha"),
+    )
+    if min(captcha.max_attempts, captcha.swipe_duration_ms, captcha.click_jitter) < 1:
+        raise RuntimeError("captcha 的次数、滑动时长和点击偏移必须大于 0")
 
-    swipe_data = _mapping(root["swipe"], "swipe")
-    _keys(swipe_data, "swipe", {"duration_ms"})
-    swipe = SwipeConfig(_int(swipe_data, "duration_ms", "swipe"))
-    if swipe.duration_ms <= 0:
-        raise RuntimeError("配置项 swipe.duration_ms 必须大于 0")
+    sms_data = _mapping(root["sms"], "sms")
+    _keys(
+        sms_data,
+        "sms",
+        {
+            "api_key",
+            "request_timeout",
+            "poll_interval",
+            "poll_attempts",
+            "verification_round_limit",
+            "number_retry_limit",
+        },
+    )
+    sms = SmsConfig(
+        _string(sms_data, "api_key", "sms"),
+        _number(sms_data, "request_timeout", "sms"),
+        _number(sms_data, "poll_interval", "sms"),
+        _int(sms_data, "poll_attempts", "sms"),
+        _int(sms_data, "verification_round_limit", "sms"),
+        _int(sms_data, "number_retry_limit", "sms"),
+    )
+    if min(sms.request_timeout, sms.poll_interval) <= 0:
+        raise RuntimeError("sms.request_timeout 和 sms.poll_interval 必须大于 0")
+    if min(sms.poll_attempts, sms.verification_round_limit) < 1 or sms.number_retry_limit < 0:
+        raise RuntimeError("sms 的轮询次数和验证轮数必须大于 0，换号次数不能小于 0")
 
     execution_data = _mapping(root["execution"], "execution")
-    _keys(execution_data, "execution", {"dry_run"})
+    _keys(execution_data, "execution", {"dry_run", "random_seed"})
     execution = ExecutionConfig(
-        _bool(execution_data, "dry_run", "execution")
+        _bool(execution_data, "dry_run", "execution"),
+        _optional_int(execution_data, "random_seed", "execution"),
     )
 
     logging_data = _mapping(root["logging"], "logging")
     _keys(logging_data, "logging", {"level"})
-    level = logging_data["level"]
-    if not isinstance(level, str) or level.strip().upper() not in LOG_LEVELS:
-        raise RuntimeError(
-            f"配置项 logging.level 必须是 {sorted(LOG_LEVELS)} 之一"
-        )
+    level = _string(logging_data, "level", "logging").upper()
+    if level not in LOG_LEVELS:
+        raise RuntimeError(f"配置项 logging.level 必须是 {sorted(LOG_LEVELS)} 之一")
+
     return LoginConfig(
-        navigation,
-        captcha,
-        swipe,
-        execution,
-        LoggingConfig(level.strip().upper()),
+        navigation=navigation,
+        ocr=ocr,
+        captcha_model=model,
+        captcha=captcha,
+        sms=sms,
+        execution=execution,
+        logging=LoggingConfig(level),
     )

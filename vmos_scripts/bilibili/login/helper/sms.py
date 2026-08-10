@@ -1,0 +1,340 @@
+"""Grizzly SMS 客户端与单个激活号码的生命周期守护。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import ssl
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+import certifi
+
+
+LOGGER = logging.getLogger(__name__)
+GRIZZLY_API_URL = "https://api.grizzlysms.com/stubs/handler_api.php"
+SERVICE_CODE = "zs"
+ERROR_PREFIXES = (
+    "BAD_KEY",
+    "BAD_ACTION",
+    "BAD_SERVICE",
+    "BAD_STATUS",
+    "NO_ACTIVATION",
+    "NO_NUMBERS",
+    "NO_BALANCE",
+    "SERVICE_UNAVAILABLE_REGION",
+    "ERROR_SQL",
+)
+
+
+@dataclass(frozen=True)
+class SmsCountry:
+    """Grizzly 国家代码以及可用于 B 站列表匹配的名称别名。"""
+
+    code: str
+    name: str
+    aliases: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SmsActivation:
+    """一次取号返回的激活 ID 与原始手机号。"""
+
+    activation_id: str
+    phone_number: str
+
+
+@dataclass(frozen=True)
+class NationalPhoneNumber:
+    """供已选国家输入框使用的电话区号与本地号码。"""
+
+    calling_code: str
+    national_number: str
+
+
+def parse_national_phone_number(
+    phone_number: str,
+    calling_code_text: str,
+) -> NationalPhoneNumber:
+    """按 B 站手机号页显示的国际区号截取 Grizzly 完整号码。
+
+    ``calling_code_text`` 必须来自当前页面的 ``country_code_text`` 节点，例如
+    ``+66``。Grizzly 的 ``countryCode`` 是服务内部国家 ID，不是国际电话区号；
+    因此不能用该字段裁剪号码，也不从号码库猜测页面实际选择的区号。
+    """
+    value = phone_number.strip()
+    digits = value[1:] if value.startswith("+") else value
+    if not digits or not digits.isdigit():
+        raise RuntimeError("Grizzly SMS 手机号不是完整的国际数字号码")
+
+    code_match = re.fullmatch(r"\+([1-9]\d{0,3})", calling_code_text.strip())
+    if code_match is None:
+        raise RuntimeError(
+            "B 站手机号页的国家区号格式无效："
+            f"country_code_text={calling_code_text!r}"
+        )
+    calling_code = code_match.group(1)
+    if not digits.startswith(calling_code):
+        raise RuntimeError(
+            "Grizzly SMS 手机号与 B 站页面国家区号不一致："
+            f"page_calling_code=+{calling_code}"
+        )
+    national_number = digits[len(calling_code) :]
+    if not national_number:
+        raise RuntimeError("去除 B 站页面国家区号后手机号为空")
+    return NationalPhoneNumber(calling_code, national_number)
+
+
+class GrizzlySmsClient:
+    """按官方 ``handler_api.php`` 协议封装接码操作。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        timeout: float,
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> None:
+        if not api_key.strip():
+            raise RuntimeError(
+                "未配置 Grizzly SMS API Key：请填写 sms.api_key "
+                "或设置 GRIZZLY_SMS_API_KEY"
+            )
+        if timeout <= 0:
+            raise ValueError("Grizzly SMS 请求超时必须大于 0")
+        self.api_key = api_key.strip()
+        self.timeout = timeout
+        # macOS 独立 Python、嵌入式 Python 等运行时经常没有同步系统钥匙串，显式
+        # 使用 certifi CA 包，保证与桌面端主进程访问同一 HTTPS 端点时行为一致。
+        self.ssl_context = ssl_context or ssl.create_default_context(
+            cafile=certifi.where()
+        )
+
+    def _request(self, action: str, **parameters: str) -> str:
+        query = {"api_key": self.api_key, "action": action, **parameters}
+        request = urllib.request.Request(
+            f"{GRIZZLY_API_URL}?{urllib.parse.urlencode(query)}",
+            headers={
+                "Accept": "application/json, text/plain;q=0.9",
+                "User-Agent": "VMOS-Edge-Bilibili-Login",
+            },
+        )
+        LOGGER.debug("调用 Grizzly SMS：action=%s", action)
+        try:
+            with urllib.request.urlopen(
+                request,
+                timeout=self.timeout,
+                context=self.ssl_context,
+            ) as response:
+                raw = response.read(1024 * 1024 + 1)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"Grizzly SMS {action} 返回 HTTP {exc.code}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"调用 Grizzly SMS {action} 失败：{exc}") from exc
+        if len(raw) > 1024 * 1024:
+            raise RuntimeError(f"Grizzly SMS {action} 响应超过 1 MB")
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            raise RuntimeError(f"Grizzly SMS {action} 返回空响应")
+        if text.upper().startswith(ERROR_PREFIXES):
+            raise RuntimeError(f"Grizzly SMS {action} 返回错误：{text}")
+        LOGGER.debug("Grizzly SMS 调用成功：action=%s response_length=%d", action, len(text))
+        return text
+
+    def get_balance(self) -> str:
+        """获取账户余额，返回服务端的十进制文本。"""
+        raw = self._request("getBalance")
+        prefix = "ACCESS_BALANCE:"
+        if not raw.upper().startswith(prefix):
+            raise RuntimeError(f"Grizzly SMS getBalance 返回格式无效：{raw[:120]}")
+        balance = raw[len(prefix) :].strip()
+        try:
+            float(balance)
+        except ValueError as exc:
+            raise RuntimeError("Grizzly SMS getBalance 余额不是数字") from exc
+        return balance
+
+    def get_countries(self) -> tuple[SmsCountry, ...]:
+        """获取并规范化国家列表，兼容数组和代码映射两种 JSON 结构。"""
+        raw = self._request("getCountries")
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Grizzly SMS getCountries 未返回合法 JSON") from exc
+        if isinstance(parsed, list):
+            items = [(None, item) for item in parsed]
+        elif isinstance(parsed, dict):
+            items = list(parsed.items())
+        else:
+            items = []
+        countries: dict[str, SmsCountry] = {}
+        for fallback_code, item in items:
+            if not isinstance(item, dict):
+                continue
+            code = _first_text(item, ("id", "code", "country", "countryCode"))
+            code = code or str(fallback_code or "").strip()
+            aliases = _unique_texts(
+                item,
+                (
+                    "chn",
+                    "zh",
+                    "cn",
+                    "nameZh",
+                    "name_zh",
+                    "eng",
+                    "en",
+                    "name",
+                    "countryName",
+                    "title",
+                    "rus",
+                ),
+            )
+            if code and aliases:
+                countries[code] = SmsCountry(code, aliases[0], aliases)
+        if not countries:
+            raise RuntimeError("Grizzly SMS getCountries 没有返回可用国家")
+        return tuple(sorted(countries.values(), key=lambda country: country.name.casefold()))
+
+    def resolve_country(self, country_code: str) -> SmsCountry:
+        """使用最新国家列表校验运行面板传入的国家代码。"""
+        for country in self.get_countries():
+            if country.code == country_code:
+                return country
+        raise RuntimeError(f"接码国家已不可用：country={country_code}")
+
+    def get_number(self, country_code: str) -> SmsActivation:
+        """为固定 B 站服务 ``zs`` 获取一个号码。"""
+        raw = self._request("getNumber", service=SERVICE_CODE, country=country_code)
+        parts = raw.split(":", 2)
+        if len(parts) != 3 or parts[0].upper() != "ACCESS_NUMBER":
+            raise RuntimeError(f"Grizzly SMS getNumber 返回格式无效：{raw[:120]}")
+        activation_id, phone_number = parts[1].strip(), parts[2].strip()
+        if not activation_id or not phone_number or not phone_number.lstrip("+").isdigit():
+            raise RuntimeError("Grizzly SMS getNumber 返回的激活 ID 或手机号无效")
+        LOGGER.info(
+            "Grizzly SMS 取号成功：activation_id=%s phone_suffix=%s",
+            activation_id,
+            phone_number[-4:],
+        )
+        return SmsActivation(activation_id, phone_number)
+
+    def get_status(self, activation_id: str) -> str:
+        """获取激活状态，保留兼容协议原始状态文本。"""
+        return self._request("getStatus", id=activation_id)
+
+    def set_status(self, activation_id: str, status: int) -> str:
+        """更新激活状态并校验服务确认响应。"""
+        LOGGER.debug(
+            "准备更新 Grizzly SMS 激活状态：activation_id=%s status=%d",
+            activation_id,
+            status,
+        )
+        raw = self._request("setStatus", id=activation_id, status=str(status))
+        LOGGER.debug(
+            "Grizzly SMS 激活状态原始响应：activation_id=%s status=%d response=%s",
+            activation_id,
+            status,
+            raw[:120],
+        )
+        if not raw.upper().startswith(
+            ("ACCESS_READY", "ACCESS_RETRY_GET", "ACCESS_ACTIVATION", "ACCESS_CANCEL")
+        ):
+            raise RuntimeError(f"Grizzly SMS setStatus 返回格式无效：{raw[:120]}")
+        LOGGER.info(
+            "Grizzly SMS 激活状态更新成功：activation_id=%s status=%d response=%s",
+            activation_id,
+            status,
+            raw,
+        )
+        return raw
+
+
+class ActivationLease:
+    """确保激活号码在成功时完成、失败或中断时尽力取消。"""
+
+    def __init__(self, client: GrizzlySmsClient, activation: SmsActivation) -> None:
+        self.client = client
+        self.activation = activation
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def ready(self) -> None:
+        """通知服务当前号码已经触发短信发送。"""
+        self.client.set_status(self.activation.activation_id, 1)
+
+    def retry(self) -> None:
+        """通知服务在同一号码等待下一条短信。"""
+        self.client.set_status(self.activation.activation_id, 3)
+
+    def finish(self, reason: str = "页面确认登录成功") -> None:
+        """在 B 站页面确认登录成功后完成激活。"""
+        with self._lock:
+            if self._closed:
+                return
+            LOGGER.info(
+                "Grizzly SMS 激活终结决策：activation_id=%s action=finish "
+                "status=6 reason=%s",
+                self.activation.activation_id,
+                reason,
+            )
+            self.client.set_status(self.activation.activation_id, 6)
+            self._closed = True
+
+    def cancel(self, reason: str = "激活租约未完成") -> None:
+        """取消尚未完成的激活；取消失败由调用方记录但不覆盖原始异常。"""
+        with self._lock:
+            if self._closed:
+                return
+            LOGGER.warning(
+                "Grizzly SMS 激活终结决策：activation_id=%s action=cancel "
+                "status=8 reason=%s",
+                self.activation.activation_id,
+                reason,
+            )
+            self.client.set_status(self.activation.activation_id, 8)
+            self._closed = True
+
+    def __enter__(self) -> "ActivationLease":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        if self._closed:
+            return
+        if exc_type is None:
+            reason = "激活租约退出时未显式完成"
+        else:
+            reason = f"{exc_type.__name__}: {exc}"[:500]
+        try:
+            self.cancel(reason)
+        except Exception as cancel_error:
+            LOGGER.error(
+                "取消 Grizzly SMS 激活失败：activation_id=%s reason=%s error=%s",
+                self.activation.activation_id,
+                reason,
+                cancel_error,
+            )
+
+
+def _first_text(value: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        item = value.get(key)
+        if isinstance(item, (str, int)) and str(item).strip():
+            return str(item).strip()
+    return ""
+
+
+def _unique_texts(value: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, ...]:
+    result: list[str] = []
+    for key in keys:
+        item = value.get(key)
+        if isinstance(item, (str, int)):
+            text = str(item).strip()
+            if text and text not in result:
+                result.append(text)
+    return tuple(result)

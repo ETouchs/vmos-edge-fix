@@ -1,0 +1,809 @@
+"""覆盖 BI 站接码登录状态流转和 dry-run 安全门。"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from bilibili.helper import BILIBILI_MAIN_ACTIVITY
+from bilibili.login.helper import ActivationLease, SmsActivation, SmsCountry, load_config
+from bilibili.login.helper.workflow import (
+    AVATAR_LAYOUT,
+    BILIBILI_FULLSCREEN_LOGIN_ACTIVITY,
+    CODE_INPUT,
+    COUNTRY_CONTAINER,
+    COUNTRY_CODE_TEXT,
+    COUNTRY_ITEM,
+    COUNTRY_LIST,
+    GET_CODE,
+    LOGIN_FRAGMENT_CONTAINER,
+    LOGIN_RESULT_ACTIVITY_INTERVAL,
+    PHONE_INPUT,
+    PROFILE_TAB,
+    SMS_SUBMIT_STABILIZE_DELAY,
+    SUBMIT_BUTTON,
+    LoginPageSnapshot,
+    LoginPageState,
+    LoginWorkflow,
+    _country_name_pattern,
+)
+from common_helper import CaptchaType, ClickCaptchaResult, ClickPointResult
+from common_helper.captcha.click import (
+    CandidateRegion,
+    CaptchaLayout,
+    CaptchaMatch,
+    CaptchaMatchResult,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DryRunDevice:
+    """只允许截图的设备，任何写动作都会让测试失败。"""
+
+    def __init__(self) -> None:
+        self.screenshot_count = 0
+
+    def screenshot_png(self) -> bytes:
+        self.screenshot_count += 1
+        return b"png"
+
+
+class FakeSmsClient:
+    """按预置顺序返回状态并记录激活状态更新。"""
+
+    def __init__(self, statuses: list[str]) -> None:
+        self.statuses = list(statuses)
+        self.updated: list[int] = []
+
+    def get_status(self, activation_id: str) -> str:
+        del activation_id
+        return self.statuses.pop(0)
+
+    def set_status(self, activation_id: str, status: int) -> str:
+        del activation_id
+        self.updated.append(status)
+        return "ACCESS_ACTIVATION"
+
+
+class SmsPageDevice:
+    """提供短信重发按钮与倒计时节点。"""
+
+    def __init__(self) -> None:
+        self.resend_clicks = 0
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector == GET_CODE:
+            self.resend_clicks += 1
+        return True
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == GET_CODE:
+            return [{"text": "Resend verification code (57s)"}]
+        return []
+
+
+class PhoneSubmitDevice:
+    """记录手机号输入值并模拟已勾选协议的登录页。"""
+
+    def __init__(self, calling_code_text: str | None = "+66") -> None:
+        self.phone_text = ""
+        self.calling_code_text = calling_code_text
+
+    def set_node_text(self, selector, text, wait_timeout=0) -> bool:
+        del selector, wait_timeout
+        self.phone_text = text
+        return True
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == COUNTRY_CODE_TEXT:
+            if self.calling_code_text is None:
+                return []
+            return [{"text": self.calling_code_text}]
+        if selector.get("resource_id", "").endswith("log_reg_checkbox"):
+            return [{"checked": True}]
+        return []
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del selector, wait_timeout
+        return True
+
+
+class SmsSubmitDevice:
+    """模拟短信验证码输入后等待节点稳定并点击登录按钮。"""
+
+    def __init__(
+        self,
+        *,
+        transition_after_input: bool = False,
+        click_success: bool = True,
+    ) -> None:
+        self.transition_after_input = transition_after_input
+        self.click_success = click_success
+        self.controls_visible = True
+        self.input_values: list[str] = []
+        self.clicks: list[tuple[dict, int]] = []
+
+    def set_node_text(self, selector, text, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector != CODE_INPUT:
+            return False
+        self.input_values.append(text)
+        if self.transition_after_input:
+            self.controls_visible = False
+        return True
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if self.controls_visible and selector in (SUBMIT_BUTTON, CODE_INPUT, GET_CODE):
+            return [{}]
+        return []
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        self.clicks.append((selector, wait_timeout))
+        return (
+            self.controls_visible
+            and selector == SUBMIT_BUTTON
+            and self.click_success
+        )
+
+
+class LoginResultDevice:
+    """按顺序返回顶层 Activity，并记录 Me/我的 与登录容器节点操作。"""
+
+    def __init__(
+        self,
+        activities: list[str],
+        *,
+        has_login_container: bool = False,
+    ) -> None:
+        self.activities = list(activities)
+        self.has_login_container = has_login_container
+        self.profile_selected = False
+        self.profile_clicks = 0
+        self.login_container_queries = 0
+
+    def get_top_activity(self) -> tuple[str, str]:
+        if not self.activities:
+            raise AssertionError("测试没有提供足够的 Activity 状态")
+        return "tv.danmaku.bili", self.activities.pop(0)
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == PROFILE_TAB:
+            return [{"selected": self.profile_selected}]
+        if selector == LOGIN_FRAGMENT_CONTAINER:
+            self.login_container_queries += 1
+            return [{}] if self.has_login_container else []
+        return []
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector != PROFILE_TAB:
+            return False
+        self.profile_clicks += 1
+        self.profile_selected = True
+        return True
+
+
+class CountryDevice:
+    """模拟目标国家需要滚动两次才可点击的列表。"""
+
+    def __init__(self) -> None:
+        self.country_attempts = 0
+        self.scrolls = 0
+        self.screenshot_count = 0
+        self.list_open = False
+
+    def screenshot_png(self) -> bytes:
+        self.screenshot_count += 1
+        return b"png"
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector.get("xpath") and "country_code_container" in selector["xpath"]:
+            self.list_open = True
+            return True
+        if "text" in selector:
+            self.country_attempts += 1
+            self.list_open = False
+            return True
+        return False
+
+    def scroll_node(self, selector, direction, **kwargs) -> bool:
+        del selector, direction, kwargs
+        self.scrolls += 1
+        return True
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == COUNTRY_LIST:
+            return [{}] if self.list_open else []
+        if selector == PHONE_INPUT:
+            return [{}]
+        if selector == COUNTRY_ITEM and self.list_open:
+            return [{"text": f"Country-{self.scrolls}"}]
+        if "text" in selector and self.list_open and self.scrolls >= 2:
+            return [{"text": "Thailand"}]
+        return []
+
+
+class ReverseCountryDevice(CountryDevice):
+    """模拟向前不能滚动、切换向后后找到目标国家。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.directions: list[str] = []
+
+    def scroll_node(self, selector, direction, **kwargs) -> bool:
+        del selector, kwargs
+        self.directions.append(direction)
+        if direction == "forward":
+            return False
+        self.scrolls = 2
+        return True
+
+
+class NoDirectionCountryDevice(CountryDevice):
+    """模拟国家列表正反方向都无法继续滚动。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.directions: list[str] = []
+
+    def scroll_node(self, selector, direction, **kwargs) -> bool:
+        del selector, kwargs
+        self.directions.append(direction)
+        return False
+
+
+class StickyCountryDevice:
+    """模拟首次点击已执行但国家弹窗延迟到第二次点击才关闭。"""
+
+    def __init__(self) -> None:
+        self.list_open = False
+        self.target_clicks = 0
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector == COUNTRY_CONTAINER:
+            self.list_open = True
+            return True
+        if "text" in selector:
+            self.target_clicks += 1
+            if self.target_clicks >= 2:
+                self.list_open = False
+            return True
+        return False
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == COUNTRY_LIST:
+            return [{}] if self.list_open else []
+        if selector == PHONE_INPUT:
+            return [{}]
+        if "text" in selector and self.list_open:
+            return [{"text": "Thailand", "checked": True}]
+        return []
+
+
+class StateMachineApp:
+    """记录状态机是否只在未知页面回退到主 Activity。"""
+
+    def __init__(self) -> None:
+        self.main_activity_starts = 0
+
+    def start_main_activity(self) -> None:
+        self.main_activity_starts += 1
+
+
+class StateMachineDevice:
+    """提供页面分类所需的只读节点并记录迁移动作。"""
+
+    def __init__(self, present: tuple[dict, ...] = ()) -> None:
+        self.present = present
+        self.clicked: list[dict] = []
+        self.back_count = 0
+
+    def screenshot_png(self) -> bytes:
+        return b"png"
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        return [{}] if selector in self.present else []
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        self.clicked.append(selector)
+        return True
+
+    def press_back(self) -> None:
+        self.back_count += 1
+
+
+class ClickCaptchaDevice:
+    """记录实际坐标点击，默认不启用运行截图产物。"""
+
+    screenshot_artifacts_enabled = False
+
+    def __init__(self) -> None:
+        self.points: list[tuple[int, int]] = []
+
+    def click(self, x: int, y: int) -> None:
+        self.points.append((x, y))
+
+
+class FailedCaptchaRetryDevice:
+    """首张截图为失败页，第二张截图模拟已经进入短信验证码页。"""
+
+    def __init__(self) -> None:
+        self.screenshot_count = 0
+
+    def screenshot_png(self) -> bytes:
+        self.screenshot_count += 1
+        return b"png"
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del wait_timeout
+        if selector == GET_CODE and self.screenshot_count >= 2:
+            return [{"text": "Resend verification code (57s)"}]
+        return []
+
+
+def make_workflow(device, sms_client) -> LoginWorkflow:
+    """使用模板配置构造不访问真实设备和模型的工作流。"""
+    config = load_config(ROOT / "bilibili/login/config.template.yaml")
+    return LoginWorkflow(
+        app=object(),  # type: ignore[arg-type]
+        device=device,  # type: ignore[arg-type]
+        config=config,
+        country=SmsCountry("52", "Thailand", ("Thailand", "泰国")),
+        sms_client=sms_client,  # type: ignore[arg-type]
+        captcha_solver=object(),  # type: ignore[arg-type]
+        ocr_engine=object(),
+    )
+
+
+class LoginWorkflowTest(unittest.TestCase):
+    """验证高风险动作受控、短信重发和国家滚动确认。"""
+
+    def test_dry_run_only_reads_one_screenshot(self) -> None:
+        device = DryRunDevice()
+        workflow = make_workflow(device, object())
+        with patch("bilibili.login.helper.workflow.run_ocr", return_value=[]):
+            self.assertEqual(workflow.run(), 0)
+        self.assertEqual(device.screenshot_count, 1)
+
+    def test_sms_wait_resend_uses_next_round_then_returns_code(self) -> None:
+        sms = FakeSmsClient(["STATUS_WAIT_RESEND", "STATUS_OK:246810"])
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(
+                workflow.config.sms,
+                poll_attempts=1,
+                verification_round_limit=2,
+            ),
+        )
+        lease = ActivationLease(sms, SmsActivation("activation-1", "66812345678"))  # type: ignore[arg-type]
+        with patch.object(workflow, "_wait"):
+            self.assertEqual(workflow._receive_sms_code(lease), "246810")
+        self.assertEqual(sms.updated, [3])
+        self.assertEqual(device.resend_clicks, 1)
+
+    def test_sms_countdown_debug_log_contains_node_evidence(self) -> None:
+        workflow = make_workflow(SmsPageDevice(), object())
+        with self.assertLogs(
+            "bilibili.login.helper.workflow", level="DEBUG"
+        ) as logs:
+            self.assertTrue(workflow._has_sms_countdown("测试发送后"))
+        output = "\n".join(logs.output)
+        self.assertIn("测试发送后节点证据", output)
+        self.assertIn('"text":"Resend verification code (57s)"', output)
+        self.assertIn("matched=True", output)
+
+    def test_phone_submit_uses_calling_code_from_current_page(self) -> None:
+        device = PhoneSubmitDevice()
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            workflow._submit_phone_number("66645059661")
+        self.assertEqual(device.phone_text, "645059661")
+
+    def test_phone_submit_rejects_missing_page_calling_code(self) -> None:
+        device = PhoneSubmitDevice(None)
+        workflow = make_workflow(device, object())
+        with self.assertRaisesRegex(RuntimeError, "未读取到.*国家区号"):
+            workflow._submit_phone_number("66645059661")
+        self.assertEqual(device.phone_text, "")
+
+    def test_phone_submit_rejects_number_not_matching_page_calling_code(self) -> None:
+        device = PhoneSubmitDevice("+1")
+        workflow = make_workflow(device, object())
+        with self.assertRaisesRegex(RuntimeError, "页面国家区号不一致"):
+            workflow._submit_phone_number("66645059661")
+        self.assertEqual(device.phone_text, "")
+
+    def test_sms_code_waits_two_seconds_then_clicks_current_submit_button(self) -> None:
+        device = SmsSubmitDevice()
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait") as wait:
+            workflow._submit_sms_code("246810")
+
+        self.assertEqual(device.input_values, ["246810"])
+        self.assertEqual(
+            device.clicks,
+            [(SUBMIT_BUTTON, workflow.config.navigation.node_wait_timeout)],
+        )
+        self.assertEqual(
+            wait.call_args_list[0].args,
+            (SMS_SUBMIT_STABILIZE_DELAY, "等待短信验证码输入完成并稳定登录按钮"),
+        )
+
+    def test_sms_code_still_attempts_submit_when_controls_have_disappeared(self) -> None:
+        device = SmsSubmitDevice(transition_after_input=True)
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait"),
+            self.assertLogs("bilibili.login.helper.workflow", level="INFO") as logs,
+        ):
+            workflow._submit_sms_code("246810")
+
+        self.assertEqual(
+            device.clicks,
+            [(SUBMIT_BUTTON, workflow.config.navigation.node_wait_timeout)],
+        )
+        self.assertIn(
+            "action=none reason=login_controls_disappeared_during_click",
+            "\n".join(logs.output),
+        )
+
+    def test_sms_code_click_failure_keeps_actionable_page_evidence(self) -> None:
+        device = SmsSubmitDevice(click_success=False)
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"已等待 2\.0 秒.*submit=1, code=1, get_code=1",
+            ):
+                workflow._submit_sms_code("246810")
+
+    def test_login_result_main_profile_without_login_container_is_success(self) -> None:
+        device = LoginResultDevice(
+            [BILIBILI_MAIN_ACTIVITY, BILIBILI_MAIN_ACTIVITY]
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait") as wait:
+            self.assertTrue(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 1)
+        self.assertEqual(device.login_container_queries, 1)
+        wait.assert_called_once_with(
+            LOGIN_RESULT_ACTIVITY_INTERVAL,
+            "等待 Me/我的 页面稳定",
+        )
+
+    def test_login_result_retries_main_activity_twice_before_profile_check(self) -> None:
+        device = LoginResultDevice(
+            [
+                "tv.danmaku.bili.SplashActivity",
+                "tv.danmaku.bili.TransientActivity",
+                BILIBILI_MAIN_ACTIVITY,
+                BILIBILI_MAIN_ACTIVITY,
+            ]
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait") as wait:
+            self.assertTrue(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 1)
+        self.assertEqual(wait.call_count, 3)
+        self.assertTrue(
+            all(
+                call.args[0] == LOGIN_RESULT_ACTIVITY_INTERVAL
+                for call in wait.call_args_list
+            )
+        )
+
+    def test_login_result_main_profile_with_login_container_is_failure(self) -> None:
+        device = LoginResultDevice(
+            [BILIBILI_MAIN_ACTIVITY, BILIBILI_MAIN_ACTIVITY],
+            has_login_container=True,
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            self.assertFalse(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 1)
+        self.assertEqual(device.login_container_queries, 1)
+
+    def test_login_result_fullscreen_login_activity_after_profile_is_failure(self) -> None:
+        device = LoginResultDevice(
+            [BILIBILI_MAIN_ACTIVITY, BILIBILI_FULLSCREEN_LOGIN_ACTIVITY]
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            self.assertFalse(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 1)
+        self.assertEqual(device.login_container_queries, 0)
+
+    def test_login_result_other_activity_after_profile_is_success(self) -> None:
+        device = LoginResultDevice(
+            [BILIBILI_MAIN_ACTIVITY, "tv.danmaku.bili.VideoDetailsActivity"]
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            self.assertTrue(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 1)
+        self.assertEqual(device.login_container_queries, 0)
+
+    def test_login_result_stops_after_three_checks_without_main_activity(self) -> None:
+        device = LoginResultDevice(
+            [
+                "tv.danmaku.bili.SplashActivity",
+                "tv.danmaku.bili.TransientActivity",
+                BILIBILI_FULLSCREEN_LOGIN_ACTIVITY,
+            ]
+        )
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait") as wait:
+            self.assertFalse(workflow._confirm_login_success())
+
+        self.assertEqual(device.profile_clicks, 0)
+        self.assertEqual(wait.call_count, 2)
+
+    def test_ocr_diagnostic_masks_long_phone_number(self) -> None:
+        line = SimpleNamespace(
+            text="Phone 66645059661",
+            score=0.99,
+            box=[[1, 2], [3, 2], [3, 4], [1, 4]],
+        )
+        with self.assertLogs(
+            "bilibili.login.helper.workflow", level="DEBUG"
+        ) as logs:
+            LoginWorkflow._log_ocr_diagnostics("未知页面", [line])
+        output = "\n".join(logs.output)
+        self.assertIn("未知页面 OCR 明细", output)
+        self.assertIn("<号码尾号:9661>", output)
+        self.assertNotIn("66645059661", output)
+
+    def test_click_captcha_waits_configured_interval_between_actions(self) -> None:
+        device = ClickCaptchaDevice()
+        workflow = make_workflow(device, object())
+        layout = CaptchaLayout(
+            modal_bbox=(0, 0, 500, 900),
+            target_bbox=(200, 20, 400, 120),
+            image_bbox=(20, 140, 480, 700),
+            confirm_bbox=(300, 730, 480, 850),
+            refresh_bbox=(30, 730, 100, 850),
+            target_count=2,
+            candidates=(
+                CandidateRegion("C1", (80, 200, 180, 300), (130, 250), 1000),
+                CandidateRegion("C2", (280, 400, 380, 500), (330, 450), 900),
+            ),
+            model_image=b"model-image",
+            digest="digest",
+        )
+        match_result = CaptchaMatchResult(
+            0.99,
+            (CaptchaMatch(0, "C1", 0.99), CaptchaMatch(1, "C2", 0.98)),
+            "测试匹配",
+        )
+        result = ClickCaptchaResult(
+            CaptchaType.CLICK,
+            (
+                ClickPointResult(0, "C1", (130, 250), 0.99),
+                ClickPointResult(1, "C2", (330, 450), 0.98),
+            ),
+            0.99,
+            (390, 790),
+            (65, 790),
+            "digest",
+            layout,
+            match_result,
+        )
+        workflow.captcha_solver = SimpleNamespace(solve=lambda *_: result)
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch("bilibili.login.helper.workflow.random.randint", return_value=0),
+        ):
+            workflow._submit_click_captcha(b"png", 500, 900)
+        self.assertEqual(device.points, [(130, 250), (330, 450), (390, 790)])
+        self.assertEqual(wait.call_count, 2)
+        self.assertTrue(
+            all(call.args[0] == workflow.config.captcha.click_interval for call in wait.call_args_list)
+        )
+
+    def test_failed_click_captcha_waits_and_never_reuses_marked_image(self) -> None:
+        device = FailedCaptchaRetryDevice()
+        workflow = make_workflow(device, object())
+        solver = MagicMock()
+        workflow.captcha_solver = solver
+        failure_lines = [
+            SimpleNamespace(text="Select in this order:", score=1.0, box=[]),
+            SimpleNamespace(text="Please try again", score=1.0, box=[]),
+        ]
+        with (
+            patch(
+                "bilibili.login.helper.workflow.run_ocr",
+                side_effect=[failure_lines, []],
+            ),
+            patch(
+                "bilibili.login.helper.workflow.png_size",
+                return_value=(1080, 2400),
+            ),
+            patch.object(workflow, "_wait") as wait,
+        ):
+            workflow._handle_captcha_until_sms_page()
+
+        solver.solve.assert_not_called()
+        self.assertEqual(device.screenshot_count, 2)
+        wait.assert_called_once_with(
+            workflow.config.navigation.page_delay,
+            "等待失败验证码页面刷新后重新截图",
+        )
+        self.assertEqual(workflow.config.navigation.page_delay, 2)
+
+    def test_country_selection_scrolls_until_business_confirmation(self) -> None:
+        device = CountryDevice()
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait"),
+            patch("bilibili.login.helper.workflow.run_ocr", return_value=[]),
+        ):
+            workflow._select_country()
+        self.assertEqual(device.scrolls, 2)
+        self.assertEqual(device.country_attempts, 1)
+        self.assertEqual(device.screenshot_count, 2)
+
+    def test_country_pattern_only_matches_the_selected_country_name(self) -> None:
+        pattern = _country_name_pattern(("中国", "China", "中国"))
+        self.assertIsNotNone(re.fullmatch(pattern, "中国"))
+        self.assertIsNotNone(re.fullmatch(pattern, "China"))
+        self.assertIsNone(re.fullmatch(pattern, "中国香港"))
+        self.assertIsNone(re.fullmatch(pattern, "China Mobile"))
+
+    def test_country_selection_switches_to_reverse_direction_once(self) -> None:
+        device = ReverseCountryDevice()
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait"),
+            patch("bilibili.login.helper.workflow.run_ocr", return_value=[]),
+        ):
+            workflow._select_country()
+        self.assertEqual(device.directions, ["forward", "backward"])
+        self.assertEqual(device.country_attempts, 1)
+        self.assertEqual(device.screenshot_count, 1)
+
+    def test_country_selection_stops_when_both_directions_fail(self) -> None:
+        device = NoDirectionCountryDevice()
+        workflow = make_workflow(device, object())
+        with patch.object(workflow, "_wait"):
+            with self.assertRaisesRegex(RuntimeError, "正反方向均已无法"):
+                workflow._select_country()
+        self.assertEqual(device.directions, ["forward", "backward"])
+        self.assertEqual(device.screenshot_count, 0)
+
+    def test_country_click_is_logged_and_retried_until_dialog_closes(self) -> None:
+        device = StickyCountryDevice()
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait"),
+            self.assertLogs("bilibili.login.helper.workflow", level="INFO") as logs,
+        ):
+            workflow._select_country()
+        self.assertEqual(device.target_clicks, 2)
+        output = "\n".join(logs.output)
+        self.assertIn("目标国家点击接口已执行", output)
+        self.assertIn("列表仍未关闭，将重新点击同一目标", output)
+        self.assertIn("国家选择成功", output)
+
+    def test_page_classifier_distinguishes_login_entry_and_country_component(self) -> None:
+        cases = (
+            ((COUNTRY_CONTAINER, AVATAR_LAYOUT), LoginPageState.PHONE_LOGIN),
+            ((AVATAR_LAYOUT,), LoginPageState.LOGIN_ENTRY),
+        )
+        for present, expected in cases:
+            with self.subTest(expected=expected):
+                workflow = make_workflow(StateMachineDevice(present), object())
+                with patch("bilibili.login.helper.workflow.run_ocr", return_value=[]):
+                    snapshot = workflow._classify_page(False)
+                self.assertEqual(snapshot.state, expected)
+
+    def test_stable_text_only_means_logged_in_after_known_main_navigation(self) -> None:
+        workflow = make_workflow(StateMachineDevice(), object())
+        lines = [SimpleNamespace(text="首页 我的")]
+        with patch("bilibili.login.helper.workflow.run_ocr", return_value=lines):
+            self.assertEqual(
+                workflow._classify_page(False).state,
+                LoginPageState.UNKNOWN,
+            )
+            self.assertEqual(
+                workflow._classify_page(True).state,
+                LoginPageState.LOGGED_IN,
+            )
+
+    def test_state_machine_keeps_completed_steps_and_uses_open_country_list(self) -> None:
+        device = StateMachineDevice()
+        workflow = make_workflow(device, object())
+        workflow.app = StateMachineApp()  # type: ignore[assignment]
+        states = [
+            LoginPageSnapshot(LoginPageState.COUNTRY_LIST, "country_list"),
+            LoginPageSnapshot(LoginPageState.PHONE_LOGIN, "country_component"),
+        ]
+        with (
+            patch.object(workflow, "_classify_page", side_effect=states),
+            patch.object(workflow, "_select_country_from_open_list") as select_open,
+            patch.object(workflow, "_select_country") as select_country,
+            patch.object(workflow, "_wait"),
+        ):
+            self.assertFalse(workflow._reach_phone_login())
+        select_open.assert_called_once_with()
+        select_country.assert_not_called()
+        self.assertEqual(workflow.app.main_activity_starts, 0)  # type: ignore[attr-defined]
+
+    def test_unknown_page_returns_to_main_activity_then_clicks_login(self) -> None:
+        device = StateMachineDevice()
+        app = StateMachineApp()
+        workflow = make_workflow(device, object())
+        workflow.app = app  # type: ignore[assignment]
+        states = [
+            LoginPageSnapshot(LoginPageState.UNKNOWN, "no_known_marker"),
+            LoginPageSnapshot(LoginPageState.LOGIN_ENTRY, "avatar_layout"),
+            LoginPageSnapshot(LoginPageState.PHONE_LOGIN, "country_component"),
+        ]
+        with (
+            patch.object(workflow, "_classify_page", side_effect=states),
+            patch.object(workflow, "_select_country"),
+            patch.object(workflow, "_wait"),
+        ):
+            self.assertFalse(workflow._reach_phone_login())
+        self.assertEqual(app.main_activity_starts, 1)
+        self.assertEqual(device.clicked, [AVATAR_LAYOUT])
+
+    def test_unknown_after_main_activity_stops_without_guessing(self) -> None:
+        device = StateMachineDevice()
+        app = StateMachineApp()
+        workflow = make_workflow(device, object())
+        workflow.app = app  # type: ignore[assignment]
+        states = [
+            LoginPageSnapshot(LoginPageState.UNKNOWN, "first_unknown"),
+            LoginPageSnapshot(LoginPageState.UNKNOWN, "main_unknown"),
+        ]
+        with (
+            patch.object(workflow, "_classify_page", side_effect=states),
+            patch.object(workflow, "_wait"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "MainActivityV2"):
+                workflow._reach_phone_login()
+        self.assertEqual(app.main_activity_starts, 1)
+        self.assertEqual(device.clicked, [])
+
+    def test_stale_sms_page_returns_before_getting_a_new_number(self) -> None:
+        device = StateMachineDevice()
+        workflow = make_workflow(device, object())
+        states = [
+            LoginPageSnapshot(LoginPageState.SMS_CODE, "code_input"),
+            LoginPageSnapshot(LoginPageState.PHONE_LOGIN, "country_component"),
+        ]
+        with (
+            patch.object(workflow, "_classify_page", side_effect=states),
+            patch.object(workflow, "_select_country"),
+            patch.object(workflow, "_wait"),
+        ):
+            self.assertFalse(workflow._reach_phone_login())
+        self.assertEqual(device.back_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

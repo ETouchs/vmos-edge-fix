@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from common_helper import (
     SliderCaptchaResult,
     matches_captcha_text,
     normalize_captcha_text,
+    render_captcha_annotation,
 )
 from common_helper.captcha.slider import SliderCaptchaLayout
 
@@ -27,6 +29,8 @@ class CaptchaTextTest(unittest.TestCase):
         self.assertTrue(
             matches_captcha_text("Slide to complete the puzzle", "slider_prompt")
         )
+        self.assertTrue(matches_captcha_text("Please try again", "failure"))
+        self.assertTrue(matches_captcha_text("验证失败，请再试一次", "failure"))
 
     def test_normalization_ignores_case_spaces_and_punctuation(self) -> None:
         self.assertEqual(
@@ -56,6 +60,14 @@ class CaptchaSolverTest(unittest.TestCase):
         self.assertEqual(result.distance, 200)
         self.assertEqual(result.start, (70, 350))
         self.assertEqual(result.end, (270, 350))
+
+        from PIL import Image
+
+        source = io.BytesIO()
+        Image.new("RGB", (600, 600), "gray").save(source, format="PNG")
+        annotated = render_captcha_annotation(source.getvalue(), result)
+        self.assertTrue(annotated.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(annotated), len(source.getvalue()))
 
     def test_click_requires_model_and_unknown_type_is_rejected(self) -> None:
         solver = CaptchaSolver()

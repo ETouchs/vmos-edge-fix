@@ -229,6 +229,118 @@ describe('proxyDeviceApi', () => {
     ])
   })
 
+  test('matches a chained proxy by host, port, and protocol without comparing credentials', () => {
+    const transferProxy = {
+      id: 'transfer-proxy',
+      protocol: 'ss',
+      host: 'transfer.example.com',
+      port: 10021,
+      rawLink: JSON.stringify({
+        type: 'ss',
+        server: 'transfer.example.com',
+        port: 10021,
+        cipher: 'aes-128-gcm',
+        password: 'local-transfer-password'
+      })
+    } as Proxy
+    const exitProxy = {
+      id: 'exit-proxy',
+      protocol: 'socks5',
+      host: 'exit.example.com',
+      port: 6554,
+      username: 'local-user',
+      password: 'local-password'
+    } as Proxy
+    const snapshot = {
+      enabled: true,
+      proxyConfig: {
+        nodes: [
+          {
+            role: 'transit',
+            ip: transferProxy.host,
+            port: transferProxy.port,
+            proxyName: 'shadowsocks',
+            password: 'runtime-transfer-password'
+          },
+          {
+            role: 'exit',
+            ip: exitProxy.host,
+            port: exitProxy.port,
+            proxyName: exitProxy.protocol,
+            account: 'runtime-user',
+            password: 'runtime-password',
+            proxyHash: 'stale-runtime-hash'
+          }
+        ]
+      }
+    }
+
+    expect(findLocalProxyChainForSnapshot(snapshot, [exitProxy, transferProxy])).toEqual({
+      exitProxy,
+      transferProxy
+    })
+  })
+
+  test('does not match when host, port, or protocol differs', () => {
+    const localProxy = {
+      id: 'proxy-1',
+      protocol: 'socks5',
+      host: 'proxy.example.com',
+      port: 1080
+    } as Proxy
+
+    expect(
+      findLocalProxyForSnapshot(
+        {
+          proxyConfig: { ip: 'other.example.com', port: 1080, proxyName: 'socks5' }
+        },
+        [localProxy]
+      )
+    ).toBeUndefined()
+    expect(
+      findLocalProxyForSnapshot(
+        { proxyConfig: { ip: localProxy.host, port: 1081, proxyName: 'socks5' } },
+        [localProxy]
+      )
+    ).toBeUndefined()
+    expect(
+      findLocalProxyForSnapshot(
+        { proxyConfig: { ip: localProxy.host, port: 1080, proxyName: 'http' } },
+        [localProxy]
+      )
+    ).toBeUndefined()
+  })
+
+  test('does not match when multiple local proxies share the same address and protocol', () => {
+    const firstProxy = {
+      id: 'proxy-1',
+      protocol: 'socks5',
+      host: 'shared.example.com',
+      port: 1080,
+      username: 'first-user',
+      password: 'first-password'
+    } as Proxy
+    const secondProxy = {
+      ...firstProxy,
+      id: 'proxy-2',
+      username: 'second-user',
+      password: 'second-password'
+    } as Proxy
+
+    expect(
+      findLocalProxyForSnapshot(
+        {
+          proxyConfig: {
+            ip: firstProxy.host,
+            port: firstProxy.port,
+            proxyName: firstProxy.protocol
+          }
+        },
+        [firstProxy, secondProxy]
+      )
+    ).toBeUndefined()
+  })
+
   test('does not repair a chained proxy when the transfer node cannot be restored', () => {
     const exitProxy = {
       id: 'exit-proxy',

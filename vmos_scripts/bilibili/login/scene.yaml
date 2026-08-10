@@ -1,19 +1,23 @@
 schema_version: 1
 id: bilibili.login
-name: B站登录滑块验证
-description: 识别 B 站登录滑块验证码并按缺口水平位移完成滑动
-version: 1.1.0
+name: BI站接码登录
+description: 自动完成 B 站首次启动、国家选择、Grizzly 接码、图形验证码和短信登录流程
+version: 2.1.7
 sdk_version: 1.0.0
-config_version: 1
+config_version: 3
 
 python: ">=3.10"
 entry: bilibili/login/main.py
 config_template: bilibili/login/config.template.yaml
+config_form: bilibili/login/config.form.yaml
 request_timeout_default: 30
 
 include:
   - bilibili/__init__.py
   - bilibili/helper
-  - bilibili/login
+  - bilibili/login/__init__.py
+  - bilibili/login/main.py
+  - bilibili/login/validate_hook.py
+  - bilibili/login/helper
   - common_helper
   - vmos_helper

@@ -7,6 +7,7 @@ from .solver import (
     ClickPointResult,
     SliderCaptchaResult,
 )
+from .diagnostics import annotate_captcha_result, render_captcha_annotation
 from .text import CAPTCHA_TEXT_MAP, matches_captcha_text, normalize_captcha_text
 
 __all__ = [
@@ -16,6 +17,8 @@ __all__ = [
     "ClickCaptchaResult",
     "ClickPointResult",
     "SliderCaptchaResult",
+    "annotate_captcha_result",
+    "render_captcha_annotation",
     "matches_captcha_text",
     "normalize_captcha_text",
 ]

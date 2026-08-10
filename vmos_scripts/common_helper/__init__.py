@@ -21,8 +21,10 @@ from .captcha import (
     ClickCaptchaResult,
     ClickPointResult,
     SliderCaptchaResult,
+    annotate_captcha_result,
     matches_captcha_text,
     normalize_captcha_text,
+    render_captcha_annotation,
 )
 
 __all__ = [
@@ -40,6 +42,8 @@ __all__ = [
     "ClickCaptchaResult",
     "ClickPointResult",
     "SliderCaptchaResult",
+    "annotate_captcha_result",
     "matches_captcha_text",
     "normalize_captcha_text",
+    "render_captcha_annotation",
 ]

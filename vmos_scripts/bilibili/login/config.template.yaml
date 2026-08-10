@@ -1,24 +1,70 @@
-# 恢复 B 站当前任务栈，并等待登录验证码页面稳定。
+# BI 站启动、弹窗处理、生日选择和国家列表滚动。
 navigation:
-  # true：截图前仅按包名启动 B 站，保留已经打开的登录及验证码页面。
-  start_app: true
-  # 启动 B 站后等待页面稳定的秒数；0 表示立即截图，不能小于 0。
-  delay: 2
+  # 按包名启动应用后等待页面稳定的秒数；0 表示立即检查页面。
+  start_delay: 1
+  # 点击语言、协议、生日、国家等页面控件后等待的秒数；0 表示不等待。
+  page_delay: 2
+  # 设置手机号后等待输入框更新的秒数；短信验证码提交前始终至少等待 2 秒。
+  input_delay: 1
+  # 单次等待无障碍节点出现的最长毫秒数；0 表示不等待。
+  node_wait_timeout: 15000
+  # 国家列表向下滚动的最大次数，超过后终止本次号码使用。
+  country_scroll_limit: 200
+  # 随机生日的最小、最大年份，均为闭区间整数年份。
+  birthday_year_range: "1989,1998"
 
-# 本地滑块缺口识别质量门槛。
+# RapidOCR 页面与验证码提示文案识别。
+ocr:
+  # 参与页面分类的最低 OCR 置信度，范围为 0～1。
+  min_score: 0.5
+
+# 点选验证码候选卡片使用的 DashScope 视觉模型。
+captcha_model:
+  # 认证 Key；为空时读取 DASHSCOPE_API_KEY。
+  api_key: ""
+  # DashScope Workspace API 地址，必须使用 HTTP 或 HTTPS。
+  base_url: "https://llm-tpf0t4m9ig03zk9z.cn-beijing.maas.aliyuncs.com/api/v1"
+  # 用于小型验证码组合图字形匹配的视觉模型名称。
+  name: "qwen3.7-plus-2026-05-26"
+  # 单次视觉模型请求超时秒数，必须大于 0。
+  timeout: 60
+
+# 点选和滑块验证码的安全门与设备动作参数。
 captcha:
-  # 拼图内部内容与暗色缺口的最低归一化匹配分数，范围为 0～1。
+  # 整体识别最低置信度，范围为 0～1，低于阈值不点击或滑动。
   min_confidence: 0.65
+  # 点选验证码每个目标的最低置信度，范围为 0～1。
+  min_match_confidence: 0.65
+  # 同一登录提交最多处理的验证码轮数，必须大于 0。
+  max_attempts: 5
+  # 点选验证码每个目标点击后的等待秒数；0 表示连续点击，最大 60 秒。
+  click_interval: 1
+  # 滑块从起点移动到终点的持续时间，单位毫秒，必须大于 0。
+  swipe_duration_ms: 800
+  # 点选坐标相对候选锚点的最大随机偏移像素，必须大于 0。
+  click_jitter: 8
 
-# 通过 VMOS Control API 执行的直线滑动参数。
-swipe:
-  # 从滑块起点移动到计算终点的持续时间，单位为毫秒，必须大于 0。
-  duration_ms: 800
+# Grizzly SMS 接码服务；服务固定为 bilibili（zs）。
+sms:
+  # Grizzly API Key；为空时读取 GRIZZLY_SMS_API_KEY。
+  api_key: ""
+  # 单次 Grizzly HTTP 请求超时秒数，必须大于 0。
+  request_timeout: 15
+  # 未收到短信时两次状态查询之间的等待秒数，必须大于 0。
+  poll_interval: 1
+  # 每轮最多查询短信状态的次数，默认 60 次。
+  poll_attempts: 60
+  # 单个号码最多触发短信发送/重发的轮数，默认 2 轮。
+  verification_round_limit: 2
+  # 单个号码失败后允许重新获取新号码的次数；1 表示总计最多使用 2 个号码。
+  number_retry_limit: 1
 
-# 场景执行方式。
+# 执行安全和随机控制。
 execution:
-  # true：只识别并记录起点、缺口、终点和刷新坐标，不向设备发送滑动。
+  # true：只截图、OCR、校验配置并记录下一步计划，不取号、不点击、不输入。
   dry_run: true
+  # 固定生日和点击偏移随机序列；null 表示每次运行使用不同随机序列。
+  random_seed: null
 
 # 日志输出。
 logging:

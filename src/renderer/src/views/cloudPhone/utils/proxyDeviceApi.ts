@@ -311,18 +311,6 @@ const normalizeProxyHost = (value: unknown) =>
     .replace(/^\[|\]$/g, '')
     .toLowerCase()
 
-const getProxyIdentityHash = (proxy: Proxy) => {
-  const identity =
-    proxy.rawLink ||
-    `${proxy.protocol}://${proxy.username || ''}:${proxy.password || ''}@${proxy.host}:${proxy.port}`
-  let hash = 2166136261
-  for (let index = 0; index < identity.length; index++) {
-    hash ^= identity.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(16)
-}
-
 const getProxyConfigCandidates = (config: Record<string, any>) => {
   const nodes = Array.isArray(config.nodes) ? config.nodes : []
   const exitNode = nodes.find((node) => node?.role === 'exit')
@@ -334,9 +322,7 @@ const getProxyConfigCandidates = (config: Record<string, any>) => {
 const getProxyAddress = (config: Record<string, any>) => ({
   hosts: [config.ip, config.host, config.server].map(normalizeProxyHost).filter(Boolean),
   port: Number(config.port),
-  protocol: normalizeProxyProtocol(config.proxyName ?? config.protocol ?? config.proxyType),
-  account: config.account ?? config.username,
-  password: config.password
+  protocol: normalizeProxyProtocol(config.proxyName ?? config.protocol ?? config.proxyType)
 })
 
 const findLocalProxyForConfig = (
@@ -345,33 +331,19 @@ const findLocalProxyForConfig = (
 ): Proxy | undefined => {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
 
-  if (config.proxyHash) {
-    const hashMatch = proxies.find(
-      (proxy) => getProxyIdentityHash(proxy) === String(config.proxyHash)
-    )
-    if (hashMatch) return hashMatch
-  }
-
   const address = getProxyAddress(config)
-  if (address.hosts.length === 0 || !address.port) return undefined
+  if (address.hosts.length === 0 || !address.port || !address.protocol) return undefined
 
-  return proxies.find((proxy) => {
+  const matches = proxies.filter((proxy) => {
     const localHosts = [proxy.host, proxy.ip].map(normalizeProxyHost).filter(Boolean)
-    if (
-      !localHosts.some((host) => address.hosts.includes(host)) ||
-      Number(proxy.port) !== address.port
-    ) {
-      return false
-    }
-    if (address.protocol && proxy.protocol !== address.protocol) return false
-    if (address.account != null && String(proxy.username || '') !== String(address.account)) {
-      return false
-    }
-    if (address.password != null && String(proxy.password || '') !== String(address.password)) {
-      return false
-    }
-    return true
+    return (
+      localHosts.some((host) => address.hosts.includes(host)) &&
+      Number(proxy.port) === address.port &&
+      proxy.protocol === address.protocol
+    )
   })
+  // 同一出口三元组可能对应不同账号；无法唯一确定凭据时拒绝自动重设。
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 export interface LocalProxyChain {
@@ -418,7 +390,7 @@ export const findLocalProxyChainForSnapshot = (
 }
 
 /**
- * Match proxy_get's current exit connection against the local proxy library.
+ * Match proxy_get's current exit connection by host/IP, port, and protocol only.
  * A proxy_get response is only an identity hint here; it is not used as a proxy_set body.
  */
 export const findLocalProxyForSnapshot = (

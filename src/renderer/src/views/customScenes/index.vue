@@ -168,7 +168,11 @@
 
     <AddSceneDialog ref="addDialogRef" @success="handleSceneImported" />
     <SceneConfigDialog ref="configDialogRef" @updated="loadScenes" />
-    <SceneRunDialog ref="runDialogRef" />
+    <SceneRunDialog ref="runDialogRef">
+      <template #runtime-form="{ scene, register }">
+        <SceneRuntimeFormHost :key="scene.id" :scene="scene" :register="register" />
+      </template>
+    </SceneRunDialog>
     <SceneResourceDialog ref="resourceDialogRef" />
 
     <vmos-dialog v-model="pythonDialogVisible" title="Python 环境" width="620px">
@@ -289,6 +293,7 @@ import {
 import AddSceneDialog from './components/AddSceneDialog.vue'
 import SceneConfigDialog from './components/SceneConfigDialog.vue'
 import SceneRunDialog from './components/SceneRunDialog.vue'
+import SceneRuntimeFormHost from '@renderer/components/vmos_scripts/SceneRuntimeFormHost.vue'
 import SceneResourceDialog from './components/SceneResourceDialog.vue'
 
 defineOptions({ name: 'CustomScenes' })

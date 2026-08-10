@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
-"""哔哩哔哩登录滑块验证码场景的唯一可执行入口。"""
+"""BI 站接码登录场景的唯一可执行入口。"""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
+import random
+import signal
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-# 同时支持 `python -m bilibili.login.main` 和直接执行此文件。
+# 同时支持 `python -m bilibili.login.main` 和场景包直接执行。
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bilibili.helper import BilibiliApp  # noqa: E402
-from bilibili.login.helper import LoginConfig, load_config  # noqa: E402
-from common_helper import CaptchaSolver, CaptchaType, SliderCaptchaResult  # noqa: E402
+from bilibili.login.helper import (  # noqa: E402
+    GrizzlySmsClient,
+    LoginConfig,
+    LoginWorkflow,
+    load_config,
+    load_runtime_parameters,
+)
+from common_helper import (  # noqa: E402
+    CaptchaSolver,
+    DashScopeImageModel,
+    create_ocr_engine,
+)
 from vmos_helper import ControlApiClient, build_control_base_url  # noqa: E402
 
 
@@ -25,7 +37,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.yaml")
 
 @dataclass(frozen=True)
 class RuntimeDevice:
-    """Electron 为当前场景进程传入的 VMOS 设备连接参数。"""
+    """Electron 为单个场景进程传入的 VMOS 设备连接参数。"""
 
     device_id: str
     device_host: str
@@ -33,8 +45,8 @@ class RuntimeDevice:
 
 
 def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]:
-    """解析场景标准参数，返回配置路径和当前设备信息。"""
-    parser = argparse.ArgumentParser(description="哔哩哔哩登录滑块验证码场景")
+    """解析四个标准参数，返回配置路径和当前设备信息。"""
+    parser = argparse.ArgumentParser(description="BI 站接码登录场景")
     parser.add_argument(
         "--config",
         type=Path,
@@ -42,11 +54,7 @@ def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]
         help="用户业务配置文件路径",
     )
     parser.add_argument("--device-id", required=True, help="VMOS 云机 ID")
-    parser.add_argument(
-        "--device-host",
-        required=True,
-        help="VMOS 主机 IPv4、IPv6 或域名",
-    )
+    parser.add_argument("--device-host", required=True, help="VMOS 主机 IPv4、IPv6 或域名")
     parser.add_argument(
         "--request-timeout",
         required=True,
@@ -63,14 +71,14 @@ def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]
     if args.request_timeout <= 0:
         parser.error("--request-timeout 必须大于 0")
     return args.config.resolve(), RuntimeDevice(
-        device_id,
-        device_host,
-        args.request_timeout,
+        device_id=device_id,
+        device_host=device_host,
+        request_timeout=args.request_timeout,
     )
 
 
 def configure_logging(level: str) -> None:
-    """把场景日志统一写入 stdout，并避免图片库输出大段调试内容。"""
+    """把业务日志写入 stdout，并限制第三方库输出敏感请求正文。"""
     logging.basicConfig(
         level=getattr(logging, level),
         format="%(asctime)s %(levelname)s %(message)s",
@@ -78,72 +86,82 @@ def configure_logging(level: str) -> None:
         stream=sys.stdout,
         force=True,
     )
-    for logger_name in ("PIL",):
+    for logger_name in (
+        "dashscope",
+        "urllib3",
+        "requests",
+        "httpx",
+        "httpcore",
+        "PIL",
+        "RapidOCR",
+    ):
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
 def run(config: LoginConfig, runtime_device: RuntimeDevice) -> int:
-    """恢复 B 站页面，识别当前滑块验证码，并按配置决定是否执行滑动。"""
+    """初始化公共依赖并执行单设备接码登录工作流。"""
+    if config.execution.random_seed is not None:
+        random.seed(config.execution.random_seed)
+
+    runtime = load_runtime_parameters()
+    sms_key = config.sms.api_key or os.getenv("GRIZZLY_SMS_API_KEY", "")
+    sms_client = GrizzlySmsClient(sms_key, config.sms.request_timeout)
+    country = sms_client.resolve_country(runtime.country_code)
+
+    captcha_key = config.captcha_model.api_key or os.getenv("DASHSCOPE_API_KEY", "")
+    image_model = DashScopeImageModel(
+        api_key=captcha_key,
+        base_url=config.captcha_model.base_url,
+        model=config.captcha_model.name,
+        timeout=config.captcha_model.timeout,
+    )
+    ocr_engine = create_ocr_engine()
+    captcha_solver = CaptchaSolver(
+        image_model,
+        ocr_engine,
+        config.ocr.min_score,
+    )
+
     device_base_url = build_control_base_url(
         runtime_device.device_host,
         runtime_device.device_id,
     )
     device = ControlApiClient(device_base_url, runtime_device.request_timeout)
-    app = BilibiliApp(device)
     logging.info(
-        "启动登录滑块场景：device_base_url=%s start_app=%s delay=%.1f "
-        "min_confidence=%.3f duration_ms=%d dry_run=%s",
+        "启动 BI 站接码登录：device_base_url=%s country=%s country_code=%s "
+        "service=zs dry_run=%s number_total=%d sms_rounds=%d poll_attempts=%d",
         device_base_url,
-        config.navigation.start_app,
-        config.navigation.delay,
-        config.captcha.min_confidence,
-        config.swipe.duration_ms,
+        country.name,
+        country.code,
         config.execution.dry_run,
+        config.sms.number_retry_limit + 1,
+        config.sms.verification_round_limit,
+        config.sms.poll_attempts,
     )
-    if config.navigation.start_app:
-        app.start()
-        if config.navigation.delay:
-            time.sleep(config.navigation.delay)
+    workflow = LoginWorkflow(
+        BilibiliApp(device),
+        device,
+        config,
+        country,
+        sms_client,
+        captcha_solver,
+        ocr_engine,
+    )
+    return workflow.run()
 
-    screenshot = device.screenshot_png()
-    result = CaptchaSolver().solve(screenshot, CaptchaType.SLIDER)
-    assert isinstance(result, SliderCaptchaResult)
-    if result.confidence < config.captcha.min_confidence:
-        raise RuntimeError(
-            "滑块缺口匹配分数低于安全阈值，拒绝滑动："
-            f"confidence={result.confidence:.3f} "
-            f"required={config.captcha.min_confidence:.3f}"
-        )
-    if config.execution.dry_run:
-        logging.info(
-            "dry-run 仅输出识别结果，不执行滑动：start=%s end=%s "
-            "target=%s refresh=%s",
-            result.start,
-            result.end,
-            result.target_point,
-            result.refresh_point,
-        )
-        return 0
 
-    logging.info(
-        "执行登录验证码滑动：start=%s end=%s duration_ms=%d",
-        result.start,
-        result.end,
-        config.swipe.duration_ms,
-    )
-    device.swipe(
-        result.start[0],
-        result.start[1],
-        result.end[0],
-        result.end[1],
-        config.swipe.duration_ms,
-    )
-    logging.info("登录验证码滑动接口调用成功")
-    return 0
+def _install_signal_handlers() -> None:
+    """把正常终止信号转换为可执行 ``finally`` 激活清理的中断。"""
+    def handle_termination(signum: int, frame: object) -> None:
+        del signum, frame
+        raise KeyboardInterrupt
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handle_termination)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """加载配置并处理登录场景顶层异常。"""
+    """加载配置与运行参数，并映射稳定退出码。"""
     config_path, runtime_device = parse_arguments(argv)
     try:
         config = load_config(config_path)
@@ -152,13 +170,15 @@ def main(argv: list[str] | None = None) -> int:
         logging.error("加载配置失败：path=%s error=%s", config_path, exc)
         return 1
     configure_logging(config.logging.level)
+    logging.info("场景日志级别已生效：level=%s", config.logging.level)
+    _install_signal_handlers()
     try:
         return run(config, runtime_device)
     except KeyboardInterrupt:
-        logging.info("收到中断，脚本已停止")
+        logging.info("收到停止信号，脚本已停止；激活清理由租约日志单独记录")
         return 130
     except RuntimeError as exc:
-        logging.error("登录滑块场景执行失败：%s", exc)
+        logging.error("BI 站接码登录失败：%s", exc)
         return 1
 
 

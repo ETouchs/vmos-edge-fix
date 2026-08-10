@@ -18,6 +18,7 @@ export const CUSTOM_SCENE_EVENTS = {
   CHECK_PYTHON_ENVIRONMENT: 'customScene:checkPythonEnvironment',
   GET_PYTHON_CONFIG: 'customScene:getPythonConfig',
   SET_PYTHON_CONFIG: 'customScene:setPythonConfig',
+  LOAD_RUN_FORM_DATA: 'customScene:loadRunFormData',
   START_RUN: 'customScene:startRun',
   STOP_RUN: 'customScene:stopRun',
   STOP_TASK: 'customScene:stopTask',
@@ -231,6 +232,25 @@ export interface StartSceneRunPayload {
   requestTimeout: number
   keepScreenshots: boolean
   screenshotStoragePath?: string
+  runtimeParameters?: Record<string, unknown>
+}
+
+export interface LoadSceneRunFormDataPayload {
+  sceneId: string
+}
+
+export interface SceneRunFormCountry {
+  code: string
+  name: string
+}
+
+export interface SceneRunFormData {
+  balance: string
+  service: {
+    code: string
+    name: string
+  }
+  countries: SceneRunFormCountry[]
 }
 
 export interface SceneRunDevicePayload {

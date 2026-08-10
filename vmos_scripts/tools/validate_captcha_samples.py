@@ -25,6 +25,7 @@ from common_helper import (  # noqa: E402
     ClickCaptchaResult,
     DashScopeImageModel,
     SliderCaptchaResult,
+    annotate_captcha_result,
     create_ocr_engine,
 )
 
@@ -76,59 +77,6 @@ def sample_type(path: Path) -> CaptchaType:
     if "滑动" in names or "slider" in names:
         return CaptchaType.SLIDER
     raise RuntimeError(f"无法从目录名判断验证码类型：{path}")
-
-
-def draw_box(draw: Any, bbox: tuple[int, int, int, int], color: str, label: str) -> None:
-    """绘制检测框和标签。"""
-    draw.rectangle(bbox, outline=color, width=4)
-    draw.text((bbox[0] + 4, max(0, bbox[1] - 20)), label, fill=color)
-
-
-def draw_point(draw: Any, point: tuple[int, int], color: str, label: str) -> None:
-    """绘制空心圆、十字和坐标标签。"""
-    x, y = point
-    radius = 14
-    draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=4)
-    draw.line((x - radius, y, x + radius, y), fill=color, width=3)
-    draw.line((x, y - radius, x, y + radius), fill=color, width=3)
-    draw.text((x + radius + 3, y - radius), label, fill=color)
-
-
-def annotate(source: Any, result: ClickCaptchaResult | SliderCaptchaResult) -> Any:
-    """根据联合结果生成点选或滑动标注图。"""
-    from PIL import ImageDraw
-
-    annotated = source.copy()
-    draw = ImageDraw.Draw(annotated)
-    if isinstance(result, ClickCaptchaResult):
-        layout = result.layout
-        draw_box(draw, layout.modal_bbox, "white", "modal")
-        draw_box(draw, layout.target_bbox, "yellow", "target")
-        draw_box(draw, layout.image_bbox, "deepskyblue", "captcha image")
-        selected = {point.candidate_id: point.order for point in result.click_points}
-        for candidate in layout.candidates:
-            draw_box(
-                draw,
-                candidate.bbox,
-                "magenta" if candidate.candidate_id in selected else "deepskyblue",
-                candidate.candidate_id,
-            )
-        for point in result.click_points:
-            draw_point(draw, point.point, "red", f"click {point.order + 1}")
-        draw_point(draw, result.confirm_point, "lime", "confirm")
-        draw_point(draw, result.refresh_point, "orange", "refresh")
-    else:
-        layout = result.layout
-        draw_box(draw, layout.modal_bbox, "white", "modal")
-        draw_box(draw, layout.image_bbox, "deepskyblue", "captcha image")
-        draw_box(draw, layout.piece_bbox, "yellow", "piece")
-        draw_box(draw, layout.target_bbox, "cyan", "gap")
-        draw_point(draw, result.start, "red", "start")
-        draw_point(draw, result.end, "lime", "end")
-        draw_point(draw, result.target_point, "cyan", "gap")
-        draw_point(draw, result.refresh_point, "orange", "refresh")
-        draw.line((*result.start, *result.end), fill="lime", width=5)
-    return annotated
 
 
 def result_json(
@@ -212,7 +160,7 @@ def main() -> int:
                 )
             )
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            annotate(source, result).save(output_path, format="PNG")
+            annotate_captcha_result(source, result).save(output_path, format="PNG")
             if isinstance(result, ClickCaptchaResult):
                 model_path = output_path.with_name(path.stem + ".model-input.png")
                 model_path.write_bytes(result.layout.model_image)

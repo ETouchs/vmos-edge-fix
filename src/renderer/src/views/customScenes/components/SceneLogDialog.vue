@@ -17,14 +17,19 @@
       <div class="log-content">
         <div class="log-toolbar">
           <el-input v-model="keyword" clearable placeholder="搜索日志" style="width: 220px" />
-          <el-select v-model="level" style="width: 130px">
-            <el-option label="全部级别" value="" />
-            <el-option label="DEBUG" value="DEBUG" />
-            <el-option label="INFO" value="INFO" />
-            <el-option label="WARNING" value="WARNING" />
-            <el-option label="ERROR" value="ERROR" />
-            <el-option label="stderr" value="stderr" />
-          </el-select>
+          <el-tooltip
+            content="这里只筛选已经产生的日志；任务是否输出 DEBUG 由场景配置 logging.level 决定，修改后需重新运行"
+            placement="top"
+          >
+            <el-select v-model="level" style="width: 150px">
+              <el-option label="显示全部" value="" />
+              <el-option label="DEBUG 及以上" value="DEBUG" />
+              <el-option label="INFO 及以上" value="INFO" />
+              <el-option label="WARNING 及以上" value="WARNING" />
+              <el-option label="仅 ERROR" value="ERROR" />
+              <el-option label="仅 stderr" value="stderr" />
+            </el-select>
+          </el-tooltip>
           <el-switch v-model="follow" active-text="跟随" />
           <el-switch v-model="autoWrap" active-text="自动换行" />
           <span class="toolbar-spacer" />

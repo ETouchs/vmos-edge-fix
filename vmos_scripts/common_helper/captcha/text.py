@@ -18,6 +18,12 @@ CAPTCHA_TEXT_MAP: dict[str, tuple[str, ...]] = {
         "拖动滑块完成拼图",
         "slide to complete the puzzle",
     ),
+    "failure": (
+        "please try again",
+        "请重试",
+        "请再试一次",
+        "请重新尝试",
+    ),
 }
 
 

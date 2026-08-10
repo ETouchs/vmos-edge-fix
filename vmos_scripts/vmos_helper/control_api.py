@@ -23,6 +23,31 @@ SCREENSHOT_STORAGE_ENV = "VMOS_SCENE_SCREENSHOT_DIR"
 LOGGER = logging.getLogger(__name__)
 
 
+class ControlApiHttpError(RuntimeError):
+    """保留 VMOS HTTP 错误的状态码和响应正文，供语义方法安全分类。"""
+
+    def __init__(self, status_code: int, url: str, detail: str) -> None:
+        self.status_code = status_code
+        self.url = url
+        self.detail = detail
+        super().__init__(f"VMOS 接口返回 HTTP {status_code}：{url}；{detail}")
+
+
+def _is_node_not_found(error: ControlApiHttpError) -> bool:
+    """只把无障碍接口明确返回的 Node not found 视为正常未命中。"""
+    if error.status_code != 404:
+        return False
+    try:
+        payload = json.loads(error.detail)
+    except json.JSONDecodeError:
+        return False
+    return (
+        isinstance(payload, dict)
+        and payload.get("code") == 404
+        and str(payload.get("msg", "")).strip().casefold() == "node not found"
+    )
+
+
 def format_host(host: str) -> str:
     """格式化主机名或 IP，IPv6 地址会自动补方括号。"""
     value = host.strip().strip("[]")
@@ -70,9 +95,7 @@ class ControlApiClient:
                 return response.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                f"VMOS 接口返回 HTTP {exc.code}：{request.full_url}；{detail}"
-            ) from exc
+            raise ControlApiHttpError(exc.code, request.full_url, detail) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise RuntimeError(
                 f"调用 VMOS 接口失败：{request.full_url}；{exc}"
@@ -118,6 +141,41 @@ class ControlApiClient:
         )
         return result
 
+    def get(self, path: str) -> dict[str, Any]:
+        """调用 JSON GET 接口并校验 VMOS 通用响应结构。"""
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        LOGGER.debug("调用 VMOS GET 接口：path=%s", path)
+        request = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        raw = self._request(request)
+        try:
+            result = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            preview = raw[:300].decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"VMOS 接口未返回合法 JSON：{url}；{preview}"
+            ) from exc
+        if not isinstance(result, dict):
+            raise RuntimeError(
+                f"VMOS 接口 JSON 顶层必须是对象：{url}；"
+                f"实际为 {type(result).__name__}"
+            )
+        if result.get("code") != 200:
+            raise RuntimeError(
+                f"VMOS 接口执行失败：{path}；"
+                f"code={result.get('code')} msg={result.get('msg')} "
+                f"request_id={result.get('request_id')}"
+            )
+        LOGGER.debug(
+            "VMOS GET 接口成功：path=%s request_id=%s",
+            path,
+            result.get("request_id"),
+        )
+        return result
+
     def start_app(self, package_name: str) -> None:
         """按包名启动应用，不指定具体 Activity。
 
@@ -132,6 +190,200 @@ class ControlApiClient:
         self.post(
             "/activity/start_activity",
             {"package_name": package_name, "class_name": class_name},
+        )
+
+    def get_top_activity(self) -> tuple[str, str]:
+        """返回当前最上层组件的包名和 Activity 类名。
+
+        响应契约来自 ``docs/api/vmos-control-api.txt`` 中的
+        ``GET /activity/top_activity``；缺少稳定字符串字段时拒绝猜测页面状态。
+        """
+        result = self.get("/activity/top_activity")
+        data = result.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("VMOS 顶层 Activity 接口缺少 data 对象")
+        package_name = data.get("package_name")
+        class_name = data.get("class_name")
+        if not isinstance(package_name, str) or not package_name.strip():
+            raise RuntimeError("VMOS 顶层 Activity 接口缺少 package_name")
+        if not isinstance(class_name, str) or not class_name.strip():
+            raise RuntimeError("VMOS 顶层 Activity 接口缺少 class_name")
+        LOGGER.debug(
+            "读取 VMOS 顶层 Activity：package=%s activity=%s request_id=%s",
+            package_name,
+            class_name,
+            result.get("request_id"),
+        )
+        return package_name.strip(), class_name.strip()
+
+    def grant_permissions(
+        self,
+        package_name: str,
+        permissions: list[str],
+    ) -> None:
+        """授予应用权限。
+
+        使用 ``docs/api/vmos-control-api.txt`` 中的 ``POST /permission/set``；
+        调用方仍需在动作后通过页面状态确认系统弹窗没有阻断业务流程。
+        """
+        if not package_name.strip() or not permissions:
+            raise ValueError("包名和权限列表不能为空")
+        self.post(
+            "/permission/set",
+            {
+                "package_name": package_name,
+                "grant": True,
+                "permissions": permissions,
+            },
+        )
+        LOGGER.info(
+            "应用权限授予接口调用成功：package=%s permission_count=%d",
+            package_name,
+            len(permissions),
+        )
+
+    def query_nodes(
+        self,
+        selector: dict[str, Any],
+        wait_timeout: int = 0,
+        wait_interval: int = 500,
+    ) -> list[dict[str, Any]]:
+        """查询无障碍节点并返回结构化节点列表，不执行设备动作。"""
+        payload: dict[str, Any] = {"selector": selector}
+        if wait_timeout:
+            payload.update(
+                {"wait_timeout": wait_timeout, "wait_interval": wait_interval}
+            )
+        try:
+            result = self.post("/accessibility/node", payload)
+        except ControlApiHttpError as exc:
+            if _is_node_not_found(exc):
+                LOGGER.debug(
+                    "无障碍节点查询未命中：selector=%s status=%d",
+                    selector,
+                    exc.status_code,
+                )
+                return []
+            raise
+        data = result.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("无障碍节点接口缺少 data 对象")
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            raise RuntimeError("无障碍节点接口缺少 nodes 列表")
+        normalized = [node for node in nodes if isinstance(node, dict)]
+        LOGGER.debug(
+            "无障碍节点查询完成：selector=%s count=%d request_id=%s",
+            selector,
+            len(normalized),
+            result.get("request_id"),
+        )
+        return normalized
+
+    def node_action(
+        self,
+        selector: dict[str, Any],
+        action: str,
+        *,
+        action_params: dict[str, Any] | None = None,
+        wait_timeout: int = 0,
+        wait_interval: int = 500,
+    ) -> bool:
+        """对匹配节点执行动作并返回动作是否真实完成。
+
+        VMOS 不同版本分别使用 ``action_performed`` 或 ``action_success``；只有
+        任一字段明确为 ``true`` 才返回成功，节点存在本身不代表动作成功。
+        """
+        payload: dict[str, Any] = {"selector": selector, "action": action}
+        if action_params:
+            payload["action_params"] = action_params
+        if wait_timeout:
+            payload.update(
+                {"wait_timeout": wait_timeout, "wait_interval": wait_interval}
+            )
+        try:
+            result = self.post("/accessibility/node", payload)
+        except ControlApiHttpError as exc:
+            if _is_node_not_found(exc):
+                LOGGER.debug(
+                    "无障碍节点动作未命中，交由业务决定是否滚动或重试："
+                    "selector=%s action=%s status=%d",
+                    selector,
+                    action,
+                    exc.status_code,
+                )
+                return False
+            raise
+        data = result.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("无障碍节点动作接口缺少 data 对象")
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            raise RuntimeError("无障碍节点动作接口缺少 nodes 列表")
+        performed = (
+            data.get("action_performed") is True
+            or data.get("action_success") is True
+        )
+        LOGGER.debug(
+            "无障碍节点动作响应：selector=%s action=%s node_count=%d "
+            "action_performed=%r action_success=%r request_id=%s",
+            selector,
+            action,
+            len(nodes),
+            data.get("action_performed"),
+            data.get("action_success"),
+            result.get("request_id"),
+        )
+        return performed
+
+    def click_node(
+        self,
+        selector: dict[str, Any],
+        wait_timeout: int = 0,
+    ) -> bool:
+        """点击匹配的无障碍节点并返回动作结果。"""
+        return self.node_action(
+            selector,
+            "click",
+            wait_timeout=wait_timeout,
+        )
+
+    def set_node_text(
+        self,
+        selector: dict[str, Any],
+        text: str,
+        wait_timeout: int = 0,
+    ) -> bool:
+        """通过无障碍 ``set_text`` 原子设置指定输入框内容。"""
+        if not text:
+            raise ValueError("节点输入文本不能为空")
+        return self.node_action(
+            selector,
+            "set_text",
+            action_params={"text": text},
+            wait_timeout=wait_timeout,
+        )
+
+    def scroll_node(
+        self,
+        selector: dict[str, Any],
+        direction: str,
+        *,
+        speed: str | None = None,
+        duration: int | None = None,
+    ) -> bool:
+        """滚动匹配节点，方向只能为 ``forward`` 或 ``backward``。"""
+        if direction not in {"forward", "backward"}:
+            raise ValueError("滚动方向必须是 forward 或 backward")
+        params: dict[str, Any] = {}
+        if speed is not None:
+            params["speed"] = speed
+        if duration is not None:
+            params["duration"] = duration
+        return self.node_action(
+            selector,
+            f"scroll_{direction}",
+            action_params=params or None,
         )
 
     def click_text(
@@ -156,15 +408,26 @@ class ControlApiClient:
         matched_node = False
         for index, selector in enumerate(selectors):
             # 首次按精确文本等待较长时间；后续选择器只作快速兼容回退。
-            result = self.post(
-                "/accessibility/node",
-                {
-                    "selector": selector,
-                    "action": "click",
-                    "wait_timeout": wait_timeout if index == 0 else 3000,
-                    "wait_interval": 500,
-                },
-            )
+            try:
+                result = self.post(
+                    "/accessibility/node",
+                    {
+                        "selector": selector,
+                        "action": "click",
+                        "wait_timeout": wait_timeout if index == 0 else 3000,
+                        "wait_interval": 500,
+                    },
+                )
+            except ControlApiHttpError as exc:
+                if not _is_node_not_found(exc):
+                    raise
+                LOGGER.debug(
+                    "无障碍文本选择器未命中：text=%s selector=%s status=%d",
+                    text,
+                    selector,
+                    exc.status_code,
+                )
+                continue
             data = result.get("data")
             if not isinstance(data, dict):
                 reason = "接口没有返回节点数据"
@@ -301,6 +564,11 @@ class ControlApiClient:
         self.post("/input/keyevent", {"key_code": 67})
         self.input_text(text)
 
+    def press_back(self) -> None:
+        """发送 Android BACK 键，供业务从不可恢复子页面返回上一稳定页面。"""
+        self.post("/input/keyevent", {"key_code": 4})
+        LOGGER.info("设备 BACK 键发送成功")
+
     def screenshot_png(self) -> bytes:
         """通过 ``GET /screenshot/format`` 获取 PNG 截图。"""
         if self._screenshot_storage_dir:
@@ -317,6 +585,47 @@ class ControlApiClient:
         self._save_screenshot_if_enabled(image)
         LOGGER.debug("VMOS 截图获取成功：bytes=%d", len(image))
         return image
+
+    @property
+    def screenshot_artifacts_enabled(self) -> bool:
+        """返回当前任务是否启用了“保留每一步截图”。"""
+        return bool(self._screenshot_storage_dir)
+
+    def save_screenshot_artifact(self, suffix: str, content: bytes) -> str | None:
+        """把当前截图关联的 PNG 诊断产物保存到同一任务目录。
+
+        该方法只在桌面端启用截图保留时写文件；失败仅记录日志，不中断业务流程。
+        ``suffix`` 只允许作为文件名片段，避免场景业务越过任务截图目录。
+        """
+        if not self._screenshot_storage_dir:
+            return None
+        clean_suffix = suffix.strip()
+        if (
+            not clean_suffix
+            or clean_suffix in {".", ".."}
+            or "/" in clean_suffix
+            or "\\" in clean_suffix
+        ):
+            raise ValueError("截图诊断产物名称无效")
+        if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("截图诊断产物必须是 PNG")
+        output_path = os.path.join(
+            self._screenshot_storage_dir,
+            f"第{self._screenshot_count}次截图-{clean_suffix}.png",
+        )
+        try:
+            os.makedirs(self._screenshot_storage_dir, exist_ok=True)
+            with open(output_path, "wb") as output:
+                output.write(content)
+        except Exception as exc:
+            LOGGER.error(
+                "保存截图诊断产物失败，继续场景执行：path=%s error=%s",
+                output_path,
+                exc,
+            )
+            return None
+        LOGGER.info("截图诊断产物已保存：path=%s", output_path)
+        return output_path
 
     def _save_screenshot_if_enabled(self, image: bytes) -> None:
         """把当前截图转换为 JPEG 保存；保存失败不影响设备流程。"""

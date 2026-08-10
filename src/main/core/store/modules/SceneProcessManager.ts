@@ -19,11 +19,13 @@ import {
   type StartSceneRunPayload
 } from '@shared/ipc/customScene.types'
 import type { ConfigManager } from './ConfigManager'
+import { serializeSceneRuntimeParameters } from '@shared/utils/sceneRuntimeParameters'
 
 const LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const LOG_MAX_TOTAL_BYTES = 500 * 1024 * 1024
 const DEFAULT_TAIL_BYTES = 1024 * 1024
 const SCREENSHOT_STORAGE_ENV = 'VMOS_SCENE_SCREENSHOT_DIR'
+const RUNTIME_PARAMETERS_ENV = 'VMOS_SCENE_RUNTIME_PARAMETERS'
 
 interface RunningProcess {
   child: ChildProcess
@@ -37,6 +39,7 @@ interface ActiveRun {
   running: Map<string, RunningProcess>
   stopping: boolean
   screenshotStorageRoot: string | null
+  runtimeParameters: string | null
 }
 
 /**
@@ -86,6 +89,8 @@ export class SceneProcessManager extends BaseManager {
   public async startRun(payload: StartSceneRunPayload): Promise<SceneRunRecord> {
     const scene = this.sceneManager.getScene(payload.sceneId)
     if (scene.configState !== 'ready') throw new Error('场景配置仍待合并，暂时不能执行')
+    const manifest = this.sceneManager.getManifest(scene)
+    if (manifest.validationHook) await this.sceneManager.validateConfig(scene.id)
     const environment = await this.sceneManager.checkEnvironment(scene.id)
     if (!environment.ok) throw new Error(environment.message)
 
@@ -119,6 +124,7 @@ export class SceneProcessManager extends BaseManager {
       payload.keepScreenshots === true
         ? this.prepareScreenshotStorageRoot(payload.screenshotStoragePath)
         : null
+    const runtimeParameters = serializeSceneRuntimeParameters(scene.id, payload.runtimeParameters)
 
     const runId = crypto.randomUUID()
     const runLogRoot = path.join(this.logsRoot, scene.id, runId)
@@ -168,7 +174,8 @@ export class SceneProcessManager extends BaseManager {
       queuedTaskIds: taskIds,
       running: new Map(),
       stopping: false,
-      screenshotStorageRoot
+      screenshotStorageRoot,
+      runtimeParameters
     })
     this.updateRun(runId)
     this.pump(runId)
@@ -336,6 +343,8 @@ export class SceneProcessManager extends BaseManager {
       }
       if (screenshotDirectory) childEnv[SCREENSHOT_STORAGE_ENV] = screenshotDirectory
       else delete childEnv[SCREENSHOT_STORAGE_ENV]
+      if (run.runtimeParameters) childEnv[RUNTIME_PARAMETERS_ENV] = run.runtimeParameters
+      else delete childEnv[RUNTIME_PARAMETERS_ENV]
       const child = spawn(python.command, args, {
         cwd: workDirectory,
         windowsHide: true,

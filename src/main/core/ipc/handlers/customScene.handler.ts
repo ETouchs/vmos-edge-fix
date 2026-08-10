@@ -4,6 +4,7 @@ import {
   type CustomSceneRecord,
   type ImportScenePayload,
   type ImportSceneResourcePayload,
+  type LoadSceneRunFormDataPayload,
   type PythonEnvironmentStatus,
   type ReadSceneLogPayload,
   type SaveSceneConfigPayload,
@@ -13,6 +14,7 @@ import {
   type SceneResourcePayload,
   type SceneResourceView,
   type SceneRunRecord,
+  type SceneRunFormData,
   type SceneRunTaskRecord,
   type StartSceneRunPayload,
   type ViewSceneResourcePayload
@@ -129,6 +131,14 @@ export function registerCustomSceneHandlers(): void {
     customSceneManager.setPythonPath(pythonPath)
     return { success: true }
   })
+
+  handle<LoadSceneRunFormDataPayload, SceneRunFormData>(
+    CUSTOM_SCENE_EVENTS.LOAD_RUN_FORM_DATA,
+    async (payload) => ({
+      success: true,
+      data: await customSceneManager.loadRunFormData(String(payload.sceneId || ''))
+    })
+  )
 
   handle<StartSceneRunPayload, SceneRunRecord>(CUSTOM_SCENE_EVENTS.START_RUN, async (payload) => ({
     success: true,
