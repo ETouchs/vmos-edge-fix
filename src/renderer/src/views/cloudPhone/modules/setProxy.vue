@@ -607,6 +607,11 @@ const handleSave = () => {
             ) {
               throw new Error(getErrorMessage(res.error) || t('cloudPhone.restartFailed'))
             }
+
+            return (
+              res.data.restartedDevices.find((item) => item.db_id === device.db_id) ||
+              res.data.restartedDevices[0]
+            )
           }
         })
 

@@ -19,6 +19,7 @@ export interface DeviceProxySnapshot {
 }
 
 type ProxyOperationLogLevel = 'info' | 'warn' | 'error'
+type DeviceRestartMarker = { state?: string } | void
 
 /**
  * Keep diagnostics intentionally limited to operation metadata. In particular, do not pass
@@ -78,7 +79,11 @@ const wait = (milliseconds: number, signal?: AbortSignal) =>
 export const waitForDeviceRunning = async (
   device: Device,
   signal?: AbortSignal,
-  options: { timeoutMs?: number; pollIntervalMs?: number } = {}
+  options: {
+    timeoutMs?: number
+    pollIntervalMs?: number
+    transitionObserved?: boolean
+  } = {}
 ) => {
   const hostIp = device.host_ip || ''
   const dbId = device.db_id || device.id
@@ -91,11 +96,13 @@ export const waitForDeviceRunning = async (
   let pollCount = 0
   const deadline = Date.now() + timeoutMs
   let lastState: string | undefined
+  let transitionObserved = options.transitionObserved ?? false
 
   logProxyOperation('info', 'wait_device_running_started', {
     ...getDeviceLogContext(device),
     timeoutMs,
-    pollIntervalMs
+    pollIntervalMs,
+    transitionObserved
   })
 
   try {
@@ -112,7 +119,8 @@ export const waitForDeviceRunning = async (
         : undefined
 
       lastState = currentDevice?.state
-      if (lastState === 'running') {
+      if (lastState && lastState !== 'running') transitionObserved = true
+      if (lastState === 'running' && transitionObserved) {
         logProxyOperation('info', 'wait_device_running_succeeded', {
           ...getDeviceLogContext(device),
           durationMs: durationSince(startedAt),
@@ -223,7 +231,8 @@ const isContainerNotReadyError = (error: unknown) => {
       typeof message === 'string' &&
       (/container not ready:\s*no ipv4 found for container/i.test(message) ||
         /18183\/api\/setProxy[\s\S]*connection refused/i.test(message) ||
-        /instance (?:is )?(?:not running|rebooting)/i.test(message))
+        /instance (?:is )?(?:not running|rebooting|starting)/i.test(message) ||
+        /实例未运行[，,\s]*当前状态[:：]\s*(?:rebooting|starting)/i.test(message))
   )
 }
 
@@ -575,7 +584,7 @@ export const restartAndReapplyDeviceProxy = async ({
 }: {
   device: Device
   params: Record<string, any>
-  restart: () => Promise<void>
+  restart: () => Promise<DeviceRestartMarker>
   signal?: AbortSignal
   onPhase?: (phase: ProxyOperationPhase) => void
 }) => {
@@ -588,12 +597,15 @@ export const restartAndReapplyDeviceProxy = async ({
     onPhase?.('restarting')
 
     const restartStartedAt = Date.now()
+    let restartState: string | undefined
     logProxyOperation('info', 'device_reboot_callback_started', getDeviceLogContext(device))
     try {
-      await restart()
+      const restartResult = await restart()
+      restartState = restartResult?.state
       logProxyOperation('info', 'device_reboot_callback_succeeded', {
         ...getDeviceLogContext(device),
-        durationMs: durationSince(restartStartedAt)
+        durationMs: durationSince(restartStartedAt),
+        restartState
       })
     } catch (error) {
       logProxyOperation('error', 'device_reboot_callback_failed', {
@@ -605,7 +617,9 @@ export const restartAndReapplyDeviceProxy = async ({
     }
 
     onPhase?.('waiting_device')
-    await waitForDeviceRunning(device, signal)
+    await waitForDeviceRunning(device, signal, {
+      transitionObserved: Boolean(restartState && restartState !== 'running')
+    })
     onPhase?.('waiting_rom')
     await waitForRomReady(device, signal)
     const response = await replaceDeviceProxy(device, params, signal, onPhase)
@@ -640,7 +654,7 @@ export const applyDeviceProxy = async ({
   params: Record<string, any>
   restartRequired: boolean
   beforeRestart?: () => Promise<void>
-  restart?: () => Promise<void>
+  restart?: () => Promise<DeviceRestartMarker>
   signal?: AbortSignal
   onPhase?: (phase: ProxyOperationPhase) => void
 }) => {

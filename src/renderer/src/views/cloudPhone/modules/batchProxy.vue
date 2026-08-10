@@ -851,6 +851,12 @@ const enqueueSetProxyTasks = () => {
             ) {
               throw new Error(getErrorMessage(restartRes.error) || t('cloudPhone.restartFailed'))
             }
+
+            return (
+              restartRes.data.restartedDevices.find(
+                (item) => item.db_id === task.meta.device.db_id
+              ) || restartRes.data.restartedDevices[0]
+            )
           }
         })
 

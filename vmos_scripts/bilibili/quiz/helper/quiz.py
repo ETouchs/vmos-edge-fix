@@ -16,28 +16,57 @@ LOGGER = logging.getLogger(__name__)
 CAPTCHA_TRIGGER_TEXT = "请在下图依次点击"
 CAPTCHA_TRIGGER_RE = re.compile(r"(?:请.*下图.*点击|下图.*点击)")
 EARLY_SUBMIT_RE = re.compile(r"提\s*前\s*交\s*卷")
-PROMOTION_SUCCESS_RE = re.compile(r"晋\s*级\s*大\s*成\s*功")
-OFFICIAL_USER_RE = re.compile(
-    r"恭\s*喜.*成\s*为.*哔\s*哩\s*哔\s*哩.*正\s*式\s*用\s*户"
+PROMOTION_SUCCESS_RE = re.compile(
+    r"(?:晋\s*级\s*大\s*成\s*功|Promoted)",
+    re.IGNORECASE,
 )
-EXIT_QUIZ_RE = re.compile(r"退\s*出\s*答\s*题")
-SET_NICKNAME_RE = re.compile(r"设\s*置\s*昵\s*称")
+OFFICIAL_USER_RE = re.compile(
+    r"(?:恭\s*喜.*成\s*为.*哔\s*哩\s*哔\s*哩.*正\s*式\s*用\s*户|"
+    r"Welcome\s+to\s+bilibili\s+Membership[!.]?)",
+    re.IGNORECASE,
+)
+EXIT_QUIZ_RE = re.compile(r"(?:退\s*出\s*答\s*题|Exit\s+Quiz)", re.IGNORECASE)
+SET_NICKNAME_RE = re.compile(
+    r"(?:设\s*置\s*昵\s*称|(?:Set|Unlock\s+with)\s+Nickname)",
+    re.IGNORECASE,
+)
+NICKNAME_DIALOG_TITLE_RE = re.compile(
+    r"(?:设\s*置\s*昵\s*称|Set\s+Nickname)",
+    re.IGNORECASE,
+)
 NICKNAME_INPUT_RE = re.compile(r"[输輸]\s*入\s*昵\s*称")
-CONFIRM_RE = re.compile(r"确\s*定")
+NICKNAME_DESCRIPTION_RE = re.compile(
+    r"(?:解锁.*特权|Set\s+nickname\s+to\s+unlock\s+remaining|^privileges$)",
+    re.IGNORECASE,
+)
+CONFIRM_RE = re.compile(r"(?:确\s*定|Confirm)", re.IGNORECASE)
+CANCEL_RE = re.compile(r"(?:取\s*消|Cancel)", re.IGNORECASE)
+QUIZ_INTRO_TITLE_RE = re.compile(r"bilibili\s+Certification\s+Quiz", re.IGNORECASE)
+QUIZ_INTRO_START_RE = re.compile(r"Start", re.IGNORECASE)
 QUESTION_MARK_RE = re.compile(r"[?？]\s*$")
-QUESTION_INDEX_RE = re.compile(r"第\s*\d+\s*/\s*\d+\s*题")
-QUESTION_PROGRESS_RE = re.compile(r"第\s*(\d+)\s*/\s*(\d+)\s*题")
+QUESTION_INDEX_RE = re.compile(
+    r"(?:第\s*\d+\s*/\s*\d+\s*题|Question\s+\d+\s*/\s*\d+)",
+    re.IGNORECASE,
+)
+QUESTION_PROGRESS_RE = re.compile(
+    r"(?:第\s*(\d+)\s*/\s*(\d+)\s*题|Question\s+(\d+)\s*/\s*(\d+))",
+    re.IGNORECASE,
+)
 WRONG_ANSWER_FEEDBACK_RE = re.compile(r"别\s*气\s*馁")
 IGNORED_OPTION_RE = re.compile(
-    r"(当前得分|得分超过|规则说明|使用邀请码|小电视校长|^\d+\s*分$)"
+    r"(?:当前得分|得分超过|规则说明|使用邀请码|小电视校长|^\d+\s*分$|"
+    r"^Process(?:\s+\d+)?$|^Goal\s*:\s*\d+$|"
+    r"Become\s+a\s+full\s+member\s+after)",
+    re.IGNORECASE,
 )
 
 
 @dataclass(frozen=True)
 class NicknameDialog:
-    """昵称弹窗中可安全操作的输入框和确定按钮 OCR 锚点。"""
+    """昵称弹窗中可安全操作的输入框、已填文本和确定按钮锚点。"""
 
-    input_line: OcrLine | None
+    input_anchor: OcrLine
+    input_text_line: OcrLine | None
     confirm_line: OcrLine
 
 
@@ -68,6 +97,9 @@ def detect_quiz_page(lines: list[OcrLine]) -> str | None:
     if has_captcha_trigger(lines):
         LOGGER.debug("答题页面判断命中验证码组合文本特征")
         return CAPTCHA_TRIGGER_TEXT
+    intro_line = detect_quiz_intro(lines)
+    if intro_line is not None:
+        return intro_line.text
     for detector in (EARLY_SUBMIT_RE, QUESTION_INDEX_RE):
         for line in lines:
             if detector.search(line.text):
@@ -90,11 +122,21 @@ def page_kind(lines: list[OcrLine], screen_height: int) -> str:
         return "promotion_success"
     if has_captcha_trigger(lines):
         return "captcha"
+    if detect_quiz_intro(lines) is not None:
+        return "quiz_intro"
     if detect_early_submit(lines, screen_height) is not None:
         return "early_submit"
     if any(QUESTION_INDEX_RE.search(line.text) for line in lines):
         return "question"
     return "unknown"
+
+
+def detect_quiz_intro(lines: list[OcrLine]) -> OcrLine | None:
+    """识别英文答题欢迎弹窗，并返回可安全点击的 Start OCR 行。"""
+    if not any(QUIZ_INTRO_TITLE_RE.search(line.text) for line in lines):
+        return None
+    starts = [line for line in lines if QUIZ_INTRO_START_RE.fullmatch(line.text)]
+    return max(starts, key=lambda line: line.top) if starts else None
 
 
 def detect_quiz_complete(lines: list[OcrLine]) -> OcrLine | None:
@@ -122,29 +164,90 @@ def detect_promotion_success(lines: list[OcrLine]) -> OcrLine | None:
 
 
 def detect_nickname_dialog(lines: list[OcrLine]) -> NicknameDialog | None:
-    """同时识别昵称弹窗标题和确定按钮，并返回可选输入框锚点。
+    """同时识别昵称弹窗标题和确定按钮，并返回输入框安全锚点。
 
-    输入框已有文本时占位语会消失，因此它不能作为弹窗分类的必需条件；确定按钮和
-    “设置昵称”标题同时存在即可判定，输入框锚点仅在首次输入时强制要求。
+    中文弹窗优先使用“输入昵称”占位语；英文空输入框没有 OCR 文本，因此根据标题、
+    说明文案和 Cancel/Confirm 按钮的当轮位置推导输入框中心。若说明文案和按钮之间
+    出现额外 OCR 行，则把它作为已经输入的昵称文本及输入锚点。
     """
-    if not any(SET_NICKNAME_RE.search(line.text) for line in lines):
+    title_lines = [
+        line for line in lines if NICKNAME_DIALOG_TITLE_RE.search(line.text)
+    ]
+    if not title_lines:
         return None
     confirm_lines = [line for line in lines if CONFIRM_RE.fullmatch(line.text)]
     if not confirm_lines:
         return None
-    input_lines = [line for line in lines if NICKNAME_INPUT_RE.search(line.text)]
-    input_line = min(input_lines, key=lambda line: line.top) if input_lines else None
+    title_line = min(title_lines, key=lambda line: line.top)
     confirm_line = max(confirm_lines, key=lambda line: line.top)
-    return NicknameDialog(input_line, confirm_line)
+    input_lines = [line for line in lines if NICKNAME_INPUT_RE.search(line.text)]
+    if input_lines:
+        input_anchor = min(input_lines, key=lambda line: line.top)
+        return NicknameDialog(input_anchor, None, confirm_line)
+
+    between = [
+        line
+        for line in lines
+        if line.top > title_line.bottom
+        and line.bottom < confirm_line.top
+        and not CONFIRM_RE.fullmatch(line.text)
+        and not CANCEL_RE.fullmatch(line.text)
+        and not NICKNAME_DIALOG_TITLE_RE.fullmatch(line.text)
+    ]
+    entered_lines = [
+        line
+        for line in between
+        if not NICKNAME_DESCRIPTION_RE.search(line.text)
+    ]
+    if entered_lines:
+        input_text_line = max(entered_lines, key=lambda line: line.top)
+        return NicknameDialog(input_text_line, input_text_line, confirm_line)
+
+    reference_bottom = max(
+        (line.bottom for line in between),
+        default=title_line.bottom,
+    )
+    if reference_bottom >= confirm_line.top:
+        return None
+    cancel_lines = [line for line in lines if CANCEL_RE.fullmatch(line.text)]
+    horizontal_anchors = [title_line, confirm_line, *cancel_lines, *between]
+    center_x = round(
+        (
+            min(line.left for line in horizontal_anchors)
+            + max(line.right for line in horizontal_anchors)
+        )
+        / 2
+    )
+    center_y = round((reference_bottom + confirm_line.top) / 2)
+    input_anchor = OcrLine(
+        "昵称输入框组合锚点",
+        min(line.score for line in (title_line, confirm_line)),
+        [
+            [center_x - 20, center_y - 20],
+            [center_x + 20, center_y - 20],
+            [center_x + 20, center_y + 20],
+            [center_x - 20, center_y + 20],
+        ],
+    )
+    return NicknameDialog(input_anchor, None, confirm_line)
 
 
-def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
-    """返回已经显示“别气馁”反馈的选项索引。"""
+def detect_wrong_answer_options(
+    options: list[OcrLine],
+    image: bytes | None = None,
+) -> set[int]:
+    """返回中文文字或英文红色高亮明确标记的错误选项索引。
+
+    英文页没有答错文案，只会把错误选项变红并显示红色叉号。颜色识别只在没有中文
+    文字反馈时启用，并要求恰好一个选项达到红色像素门槛；多处红色噪声时拒绝猜测。
+    """
     indices = {
         index
         for index, option in enumerate(options)
         if WRONG_ANSWER_FEEDBACK_RE.search(option.text)
     }
+    if not indices and image is not None:
+        indices = _detect_red_wrong_option(options, image)
     if indices:
         LOGGER.debug(
             "识别到答错反馈选项：indices=%s texts=%s",
@@ -154,12 +257,68 @@ def detect_wrong_answer_options(options: list[OcrLine]) -> set[int]:
     return indices
 
 
+def _detect_red_wrong_option(
+    options: list[OcrLine],
+    image: bytes,
+) -> set[int]:
+    """使用英文错误态的高饱和红色文字和叉号检测唯一错误选项。"""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError("缺少 OpenCV/numpy，无法识别英文答错反馈") from exc
+    screen = cv2.imdecode(np.frombuffer(image, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if screen is None:
+        raise RuntimeError("无法解码截图以识别英文答错反馈")
+    screen_height, screen_width = screen.shape[:2]
+    matched: list[int] = []
+    summaries: list[dict[str, Any]] = []
+    for index, option in enumerate(options):
+        margin_y = max(8, round(option.height * 0.5))
+        top = max(0, option.top - margin_y)
+        bottom = min(screen_height, option.bottom + margin_y)
+        left = max(0, round(screen_width * 0.05))
+        right = min(screen_width, round(screen_width * 0.95))
+        if bottom <= top or right <= left:
+            continue
+        hsv = cv2.cvtColor(screen[top:bottom, left:right], cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+        red = (
+            ((hue <= 10) | (hue >= 170))
+            & (saturation > 80)
+            & (value > 100)
+        )
+        red_count = int(red.sum())
+        required = max(100, round(red.size * 0.005))
+        summaries.append(
+            {
+                "index": index,
+                "red_pixels": red_count,
+                "required": required,
+            }
+        )
+        if red_count >= required:
+            matched.append(index)
+    LOGGER.debug("英文答错红色区域检测摘要：%s", summaries)
+    if len(matched) != 1:
+        if matched:
+            LOGGER.warning(
+                "英文答错红色区域命中不唯一，本轮不据此排除选项：indices=%s",
+                matched,
+            )
+        return set()
+    return {matched[0]}
+
+
 def question_progress(lines: list[OcrLine]) -> tuple[int, int] | None:
     """从 OCR 行中提取当前题号和总题数，用于流程日志展示。"""
     for line in lines:
         match = QUESTION_PROGRESS_RE.search(line.text)
         if match is not None:
-            return int(match.group(1)), int(match.group(2))
+            groups = match.groups()
+            current = groups[0] or groups[2]
+            total = groups[1] or groups[3]
+            return int(current), int(total)
     return None
 
 
@@ -230,18 +389,25 @@ def extract_quiz(
     ]
     if not candidates:
         raise RuntimeError("识别到题目，但没有识别到答案选项")
-    if option_count is not None:
-        options = candidates[:option_count]
-    else:
-        options = [candidates[0]]
-        typical_height = median(line.height for line in candidates)
-        max_gap = max(screen_height * 0.12, typical_height * 5)
-        for candidate in candidates[1:]:
-            if candidate.top - options[-1].top > max_gap:
-                break
-            options.append(candidate)
-            if len(options) >= 6:
-                break
+    typical_height = median(line.height for line in candidates)
+    max_section_gap = max(screen_height * 0.12, typical_height * 5)
+    option_lines = [candidates[0]]
+    for candidate in candidates[1:]:
+        if candidate.top - option_lines[-1].top > max_section_gap:
+            break
+        option_lines.append(candidate)
+
+    continuation_gap = max(8, typical_height * 0.75)
+    groups: list[list[OcrLine]] = [[option_lines[0]]]
+    for candidate in option_lines[1:]:
+        vertical_gap = candidate.top - groups[-1][-1].bottom
+        if vertical_gap <= continuation_gap:
+            groups[-1].append(candidate)
+        else:
+            groups.append([candidate])
+        if len(groups) > 6:
+            break
+    options = [_merge_ocr_lines(group) for group in groups[:option_count or 6]]
     LOGGER.debug(
         "题目解析完成：question_lines=%d candidates=%d options=%d",
         len(question_lines),
@@ -249,6 +415,19 @@ def extract_quiz(
         len(options),
     )
     return question_lines, options
+
+
+def _merge_ocr_lines(lines: list[OcrLine]) -> OcrLine:
+    """把同一英文选项被 OCR 拆出的多行合并为一个文本与点击框。"""
+    left = min(line.left for line in lines)
+    top = min(line.top for line in lines)
+    right = max(line.right for line in lines)
+    bottom = max(line.bottom for line in lines)
+    return OcrLine(
+        " ".join(line.text for line in lines),
+        min(line.score for line in lines),
+        [[left, top], [right, top], [right, bottom], [left, bottom]],
+    )
 
 
 def quiz_payload(
@@ -259,13 +438,18 @@ def quiz_payload(
     """构造文本答题模型使用的最小题目数据。"""
     excluded = excluded_option_indices or set()
     return {
-        "question": "".join(line.text for line in question_lines),
+        "question": join_ocr_text(question_lines),
         "options": [
             {"index": index, "text": line.text}
             for index, line in enumerate(options)
             if index not in excluded
         ],
     }
+
+
+def join_ocr_text(lines: list[OcrLine]) -> str:
+    """用空格连接 OCR 多行文本，避免英文换行处单词直接粘连。"""
+    return " ".join(line.text for line in lines)
 
 
 def random_ocr_click_point(

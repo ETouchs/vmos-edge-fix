@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from bilibili.helper import BilibiliApp
 from bilibili.quiz.helper import (
     CandidateRegion,
     CaptchaLayout,
@@ -25,7 +26,11 @@ from bilibili.quiz.helper import (
     QuestionBank,
     QuizAnswerModel,
     build_question_identity,
+    detect_nickname_dialog,
     detect_quiz_complete,
+    detect_quiz_intro,
+    detect_wrong_answer_options,
+    extract_quiz,
     load_config,
     normalize_quiz_text,
     page_kind,
@@ -79,6 +84,7 @@ class FakeAnswerModel:
         self.confidence = confidence
         self.calls = 0
         self.nickname_calls = 0
+        self.nickname_judgement_calls = 0
         self.nickname_feedbacks: list[str] = []
         self.nickname_judgements: list[NicknameJudgement] = []
 
@@ -96,6 +102,7 @@ class FakeAnswerModel:
         nickname: str,
         ocr_texts: list[str],
     ) -> NicknameJudgement:
+        self.nickname_judgement_calls += 1
         if self.nickname_judgements:
             return self.nickname_judgements.pop(0)
         return NicknameJudgement(False, "未发现提交失败提示", "")
@@ -126,7 +133,22 @@ class FakeDevice:
 
 
 class FakeApp:
-    """普通题单元测试不使用的 App 占位对象。"""
+    """记录导航动作的 B 站 App 占位对象。"""
+
+    def __init__(self) -> None:
+        self.actions: list[tuple[str, str | None]] = []
+
+    def start(self) -> None:
+        self.actions.append(("start", None))
+
+    def start_main_activity(self) -> None:
+        self.actions.append(("start_main_activity", None))
+
+    def click_text(self, text: str, wait_timeout: int) -> None:
+        self.actions.append(("click_text", text))
+
+    def click_text_pattern(self, pattern: str, wait_timeout: int) -> None:
+        self.actions.append(("click_text_pattern", pattern))
 
 
 class DummyCaptcha:
@@ -142,6 +164,38 @@ def question_lines(first_option: str = "答案A") -> list[OcrLine]:
         line("答案B", 80, 350, 300, 400),
         line("当前得分12", 50, 1000, 250, 1040),
     ]
+
+
+def english_question_lines() -> list[OcrLine]:
+    """构造包含两行英文选项的 OCR 结果。"""
+    return [
+        line("Question 1/18", 50, 80, 220, 110),
+        line("Why do we require users to take this", 60, 150, 620, 190),
+        line("Certification Quiz?", 60, 198, 350, 238),
+        line("For no specific reason", 80, 300, 360, 340),
+        line("To maintain a healthy and friendly community", 80, 420, 650, 460),
+        line("environment", 80, 468, 250, 508),
+        line("Process 0", 50, 1100, 200, 1140),
+        line("Goal: 18", 550, 1100, 680, 1140),
+    ]
+
+
+def synthetic_question_png(red_indices: set[int]) -> bytes:
+    """生成蓝色题目背景，并按索引为选项添加英文错误态红色标记。"""
+    import cv2
+    import numpy as np
+
+    image = np.full((1280, 720, 3), (120, 70, 20), dtype=np.uint8)
+    regions = [(270, 370), (390, 530)]
+    for index in red_indices:
+        top, bottom = regions[index]
+        cv2.rectangle(image, (80, top), (640, bottom), (70, 70, 120), -1)
+        cv2.line(image, (585, top + 25), (625, bottom - 25), (30, 30, 255), 12)
+        cv2.line(image, (625, top + 25), (585, bottom - 25), (30, 30, 255), 12)
+    ok, encoded = cv2.imencode(".png", image)
+    if not ok:
+        raise RuntimeError("合成英文题目截图失败")
+    return encoded.tobytes()
 
 
 class NormalizationAndBankTest(unittest.TestCase):
@@ -258,10 +312,107 @@ class PageAndCaptchaTest(unittest.TestCase):
             question_progress([line("第 2 / 10 题", 0, 0, 100, 40)]),
             (2, 10),
         )
+        self.assertEqual(
+            question_progress([line("Question 11/18", 0, 0, 180, 40)]),
+            (11, 18),
+        )
         judgement = parse_nickname_judgement(
             '{"isError":true,"reason":"昵称重复","suggestion":"更换英文部分"}'
         )
         self.assertEqual(judgement.as_dict()["isError"], True)
+
+    def test_bilibili_app_clicks_confirmed_text_pattern(self) -> None:
+        calls: list[tuple[dict[str, object], str, int]] = []
+
+        def node_action(
+            selector: dict[str, object],
+            action: str,
+            *,
+            wait_timeout: int,
+        ) -> bool:
+            calls.append((selector, action, wait_timeout))
+            return True
+
+        app = BilibiliApp(  # type: ignore[arg-type]
+            SimpleNamespace(node_action=node_action)
+        )
+        app.click_text_pattern(r"Take\s+the\s+Certification\s+Q.*", 15000)
+        self.assertEqual(
+            calls,
+            [
+                (
+                    {
+                        "text": r"Take\s+the\s+Certification\s+Q.*",
+                        "clickable": True,
+                    },
+                    "click",
+                    15000,
+                )
+            ],
+        )
+
+    def test_english_intro_question_options_and_wrong_color(self) -> None:
+        intro_lines = [
+            line("Question 1/18", 50, 80, 220, 110),
+            line("bilibili Certification Quiz", 180, 300, 540, 350),
+            line("Start", 300, 600, 420, 650),
+        ]
+        self.assertEqual(page_kind(intro_lines, 1280), "quiz_intro")
+        self.assertEqual(detect_quiz_intro(intro_lines).text, "Start")
+
+        question, options = extract_quiz(
+            english_question_lines(),
+            1280,
+            None,
+        )
+        self.assertEqual(
+            " ".join(item.text for item in question),
+            "Why do we require users to take this Certification Quiz?",
+        )
+        self.assertEqual(
+            [item.text for item in options],
+            [
+                "For no specific reason",
+                "To maintain a healthy and friendly community environment",
+            ],
+        )
+        self.assertEqual(
+            detect_wrong_answer_options(options, synthetic_question_png({0})),
+            {0},
+        )
+        self.assertEqual(
+            detect_wrong_answer_options(options, synthetic_question_png(set())),
+            set(),
+        )
+        self.assertEqual(
+            detect_wrong_answer_options(options, synthetic_question_png({0, 1})),
+            set(),
+        )
+
+    def test_english_result_and_blank_nickname_dialog(self) -> None:
+        promotion = [
+            line("Promoted", 100, 300, 500, 360),
+            line("Welcome to bilibili Membership!", 100, 400, 620, 460),
+            line("Unlock with Nickname", 200, 700, 600, 760),
+            line("Exit Quiz", 300, 900, 480, 960),
+        ]
+        self.assertEqual(page_kind(promotion, 1280), "promotion_success")
+        complete = [item for item in promotion if item.text != "Unlock with Nickname"]
+        self.assertEqual(page_kind(complete, 1280), "quiz_complete")
+
+        dialog_lines = [
+            line("Set Nickname", 250, 200, 500, 250),
+            line("Set nickname to unlock remaining", 180, 300, 600, 345),
+            line("privileges", 300, 355, 460, 395),
+            line("Cancel", 180, 580, 300, 630),
+            line("Confirm", 420, 580, 560, 630),
+        ]
+        dialog = detect_nickname_dialog(dialog_lines)
+        self.assertIsNotNone(dialog)
+        self.assertIsNone(dialog.input_text_line)
+        self.assertGreater(dialog.input_anchor.top, 395)
+        self.assertLess(dialog.input_anchor.bottom, 580)
+        self.assertEqual(dialog.confirm_line.text, "Confirm")
 
     def test_validation_hook_rejects_missing_model_key(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -868,6 +1019,90 @@ class WorkflowQuestionTest(unittest.TestCase):
                 ),
             )
 
+    def test_english_wrong_color_retries_next_option_without_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                    image=synthetic_question_png(set()),
+                )
+                workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                    image=synthetic_question_png({0}),
+                )
+            self.assertEqual(model.calls, 1)
+            self.assertEqual(len(device.clicks), 2)
+            self.assertEqual(workflow.pending.answer_index, 1)
+
+    def test_english_intro_click_and_ocr_confirmed_navigation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            intro_lines = [
+                line("bilibili Certification Quiz", 180, 300, 540, 350),
+                line("Start", 300, 600, 420, 650),
+            ]
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                self.assertIsNone(
+                    workflow._handle_quiz_intro(intro_lines, 720, 1280)
+                )
+            self.assertEqual(len(device.clicks), 1)
+
+            app = FakeApp()
+            workflow.app = app  # type: ignore[assignment]
+            device.screenshots.extend([b"startup", b"main", b"profile"])
+            with (
+                patch("bilibili.quiz.helper.workflow.time.sleep"),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[
+                        [],
+                        [line("Me", 650, 1100, 700, 1140)],
+                        [
+                            line(
+                                "Take the Certification Q... >",
+                                50,
+                                100,
+                                500,
+                                150,
+                            )
+                        ],
+                    ],
+                ),
+            ):
+                workflow.navigate_to_quiz()
+            self.assertEqual(
+                app.actions,
+                [
+                    ("start", None),
+                    ("start_main_activity", None),
+                    ("click_text", "Me"),
+                    (
+                        "click_text_pattern",
+                        r"Take\s+the\s+Certification\s+Q.*",
+                    ),
+                ],
+            )
+
     def test_promotion_success_opens_nickname_dialog(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workflow, device, _ = self._workflow(
@@ -944,6 +1179,54 @@ class WorkflowQuestionTest(unittest.TestCase):
             self.assertEqual(len(device.clicks), 2)
             self.assertTrue(workflow.nickname_confirm_clicked)
 
+    def test_english_nickname_uses_derived_anchor_and_complete_page(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            blank_dialog = [
+                line("Set Nickname", 250, 200, 500, 250),
+                line("Set nickname to unlock remaining", 180, 300, 600, 345),
+                line("privileges", 300, 355, 460, 395),
+                line("Cancel", 180, 580, 300, 630),
+                line("Confirm", 420, 580, 560, 630),
+            ]
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line("Set nickname to unlock remaining", 180, 180, 600, 225),
+                line("privileges", 300, 235, 460, 275),
+                line("光影剧Lens1", 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            complete = [
+                line("Promoted", 100, 200, 500, 260),
+                line("Welcome to bilibili Membership!", 100, 300, 620, 360),
+                line("Exit Quiz", 250, 700, 480, 760),
+            ]
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[entered_dialog, complete],
+                ),
+            ):
+                device.screenshots.extend([b"after-input", b"after-submit"])
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(blank_dialog, 720, 1280)
+                )
+            self.assertEqual(device.input_texts, ["光影剧Lens1"])
+            self.assertTrue(workflow.nickname_confirm_clicked)
+            self.assertEqual(model.nickname_judgement_calls, 0)
+
     def test_nickname_error_retries_with_suggestion_and_replaces_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             model = FakeAnswerModel()
@@ -962,6 +1245,11 @@ class WorkflowQuestionTest(unittest.TestCase):
                 line("光影剧Lens1", 180, 270, 500, 340),
                 line("确定", 400, 420, 520, 480),
             ]
+            replaced_lines = [
+                line("设置昵称", 200, 120, 500, 180),
+                line("光影剧Lens2", 180, 270, 500, 340),
+                line("确定", 400, 420, 520, 480),
+            ]
             with (
                 patch("bilibili.quiz.helper.workflow.wait_page_transition"),
                 patch("bilibili.quiz.helper.workflow.wait_random_interval"),
@@ -971,7 +1259,12 @@ class WorkflowQuestionTest(unittest.TestCase):
                 ),
                 patch(
                     "bilibili.quiz.helper.workflow.run_ocr",
-                    side_effect=[actual_lines, [line("昵称重复", 100, 100, 400, 150)], actual_lines, [line("提交成功", 100, 100, 400, 150)]],
+                    side_effect=[
+                        actual_lines,
+                        [line("昵称重复", 100, 100, 400, 150)],
+                        replaced_lines,
+                        [line("提交成功", 100, 100, 400, 150)],
+                    ],
                 ),
             ):
                 device.screenshots.extend(
@@ -1005,6 +1298,14 @@ class WorkflowQuestionTest(unittest.TestCase):
                 line("当前昵称", 180, 270, 500, 340),
                 line("确定", 400, 420, 520, 480),
             ]
+            entered_attempts = [
+                [
+                    line("设置昵称", 200, 120, 500, 180),
+                    line(f"光影剧Lens{index}", 180, 270, 500, 340),
+                    line("确定", 400, 420, 520, 480),
+                ]
+                for index in range(1, 4)
+            ]
             with (
                 patch("bilibili.quiz.helper.workflow.wait_page_transition"),
                 patch("bilibili.quiz.helper.workflow.wait_random_interval"),
@@ -1015,11 +1316,11 @@ class WorkflowQuestionTest(unittest.TestCase):
                 patch(
                     "bilibili.quiz.helper.workflow.run_ocr",
                     side_effect=[
-                        actual_lines,
+                        entered_attempts[0],
                         [line("昵称重复", 100, 100, 400, 150)],
-                        actual_lines,
+                        entered_attempts[1],
                         [line("昵称重复", 100, 100, 400, 150)],
-                        actual_lines,
+                        entered_attempts[2],
                         [line("昵称重复", 100, 100, 400, 150)],
                     ],
                 ),

@@ -22,6 +22,7 @@ from bilibili.quiz.helper import (
     detect_promotion_success,
     detect_quiz_complete,
     extract_quiz,
+    join_ocr_text,
     load_config,
     lookup_question_bank_read_only,
     page_kind,
@@ -125,7 +126,7 @@ def validate_local_image(
             config.ocr.option_count,
         )
         identity = build_question_identity(
-            "".join(line.text for line in question_lines),
+            join_ocr_text(question_lines),
             [option.text for option in options],
         )
         hit = lookup_question_bank_read_only(config.question_bank.path, identity)

@@ -49,3 +49,18 @@ class BilibiliApp:
             wait_timeout,
             accept_selected=True,
         )
+
+    def click_text_pattern(self, pattern: str, wait_timeout: int) -> None:
+        """按受控正则点击 B 站节点，用于显示文本可能被截断的入口。
+
+        ``POST /accessibility/node`` 文档明确说明 ``text`` 支持正则。调用方必须先用
+        当轮 OCR 确认目标页面和入口，避免用宽泛表达式跨页面盲点。
+        """
+        LOGGER.info("按正则查找并点击 B 站文本节点：pattern=%s", pattern)
+        performed = self.device.node_action(
+            {"text": pattern, "clickable": True},
+            "click",
+            wait_timeout=wait_timeout,
+        )
+        if not performed:
+            raise RuntimeError(f"B 站文本节点未完成点击：pattern={pattern}")

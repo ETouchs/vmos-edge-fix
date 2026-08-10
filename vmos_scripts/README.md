@@ -54,7 +54,9 @@ cp bilibili/quiz/config.template.yaml bilibili/quiz/config.yaml
 结构变化时必须提升 `scene.yaml` 的 `config_version`，客户端会用新版模板带入兼容旧值并
 要求用户确认合并。
 
-普通题由 RapidOCR 提取文字，先查询题库，未命中才调用文本模型。验证码只把本地
+普通题支持中英文页面自动识别，由 RapidOCR 提取文字，先查询题库，未命中才调用文本模型。
+英文长选项会先把连续 OCR 行合并为一个选项，英文答错页通过唯一红色选项反馈安全纠错。
+验证码只把本地
 裁剪并编号后的候选卡片组合图编码为 `data:image/png;base64,...` 发送给
 DashScope，不需要公网 URL 或临时截图文件。提前交卷后继续由 RapidOCR 识别晋级
 成功页和昵称弹窗，文本模型生成一次影视推广主题昵称后通过 VMOS 输入接口填写。
@@ -71,7 +73,8 @@ python3 bilibili/quiz/main.py \
 python3 tools/build_scene.py bilibili/quiz
 ```
 
-场景先按包名恢复 B 站并使用 RapidOCR 判断页面。题目点击使用 OCR 框；验证码候选、
+场景先按包名恢复 B 站并使用 RapidOCR 判断页面；导航会自动选择“我的”或“Me”，英文
+答题欢迎弹窗会先点击 `Start`。题目点击使用 OCR 框；验证码候选、
 确认和刷新坐标全部由本地图片布局检测产生，视觉模型只返回候选 ID 顺序。昵称确定
 后必须识别到完整结束页，再按最新 OCR 框点击“退出答题”，接口成功后结束进程。
 

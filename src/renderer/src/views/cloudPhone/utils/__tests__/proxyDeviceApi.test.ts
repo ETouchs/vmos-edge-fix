@@ -386,6 +386,7 @@ describe('proxyDeviceApi', () => {
       params: { engineType: 1 },
       restart: async () => {
         events.push('restart')
+        return { state: 'rebooting' }
       },
       onPhase: (phase) => phases.push(phase)
     })
@@ -409,6 +410,26 @@ describe('proxyDeviceApi', () => {
     expect(findLogDetails(infoSpy.mock.calls, 'wait_rom_ready_succeeded')).toEqual(
       expect.objectContaining({ durationMs: expect.any(Number) })
     )
+  })
+
+  test('does not accept the stale running state before a reboot transition', async () => {
+    const states = ['running', 'starting', 'running']
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/container_api/v1/get_db')) {
+        return {
+          data: { list: [{ db_id: device.db_id, state: states.shift() }] }
+        }
+      }
+      return { code: 200 }
+    })
+
+    const result = await waitForDeviceRunning(device, undefined, {
+      timeoutMs: 100,
+      pollIntervalMs: 0
+    })
+
+    expect(result).toEqual(expect.objectContaining({ state: 'running' }))
+    expect(apiMocks.post).toHaveBeenCalledTimes(3)
   })
 
   test('retries stop and set while the container IPv4 is not ready', async () => {
@@ -446,6 +467,20 @@ describe('proxyDeviceApi', () => {
       'closing_proxy',
       'setting_proxy'
     ])
+  })
+
+  test('retries while the instance is in the localized starting state', async () => {
+    apiMocks.get
+      .mockRejectedValueOnce({ msg: '实例未运行，当前状态: starting' })
+      .mockResolvedValueOnce({ code: 200 })
+
+    await replaceDeviceProxy(device, { engineType: 1 })
+
+    expect(apiMocks.get).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(findLogDetails(warnSpy.mock.calls, 'proxy_replace_retrying')).toEqual(
+      expect.objectContaining({ errorKind: 'container_not_ready' })
+    )
   })
 
   test('does not set the proxy when cleanup fails', async () => {

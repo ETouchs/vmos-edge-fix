@@ -31,7 +31,8 @@ NICKNAME_SYSTEM_PROMPT = """\
 """
 NICKNAME_JUDGE_SYSTEM_PROMPT = """\
 你负责判断昵称提交后的 OCR 文本是否表示提交失败。
-重点识别昵称重复、昵称不合法、昵称包含敏感词、昵称长度不符合要求、提交失败等错误提示。
+重点识别中英文的昵称重复、昵称不合法、昵称包含敏感词、昵称长度不符合要求、提交失败等
+错误提示，包括 nickname already exists、invalid nickname、sensitive words、submission failed 等语义。
 如果 OCR 文本只有正常的昵称弹窗、成功页面或普通按钮，不要判定为错误。
 只输出合法 JSON 对象，且只能包含 isError、reason、suggestion。
 isError 必须是布尔值；reason 和 suggestion 必须是字符串。

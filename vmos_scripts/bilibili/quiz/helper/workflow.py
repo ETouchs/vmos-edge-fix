@@ -28,9 +28,11 @@ from bilibili.quiz.helper.quiz import (
     detect_nickname_dialog,
     detect_promotion_success,
     detect_quiz_complete,
+    detect_quiz_intro,
     detect_quiz_page,
     detect_wrong_answer_options,
     extract_quiz,
+    join_ocr_text,
     next_retry_option_index,
     page_kind,
     question_progress,
@@ -95,7 +97,6 @@ class QuizWorkflow:
         self.generated_nickname: str | None = None
         self.nickname_feedback = ""
         self.nickname_attempts = 0
-        self.nickname_input_line: OcrLine | None = None
         self.nickname_entered = False
         self.nickname_confirm_clicked = False
 
@@ -130,12 +131,64 @@ class QuizWorkflow:
                 "navigation.skip=true，跳过“我的”和“挑战转正答题”点击"
             )
             return
-        self.app.click_text("我的", self.config.navigation.node_wait_timeout)
-        time.sleep(self.config.navigation.delay)
-        self.app.click_text(
-            "挑战转正答题",
-            self.config.navigation.node_wait_timeout,
+
+        try:
+            navigation_image = self.device.screenshot_png()
+            navigation_lines = run_ocr(
+                navigation_image,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"主页面语言识别失败，未执行导航点击：{exc}") from exc
+        texts = [line.text.strip() for line in navigation_lines]
+        if "我的" in texts:
+            language = "zh"
+            profile_text = "我的"
+        elif any(text.casefold() == "me" for text in texts):
+            language = "en"
+            profile_text = "Me"
+        else:
+            raise RuntimeError(
+                "主页面未识别到“我的”或“Me”，为避免盲点已停止导航"
+            )
+        LOGGER.info(
+            "OCR 已确认 B 站导航语言：language=%s profile_text=%s",
+            language,
+            profile_text,
         )
+        self.app.click_text(profile_text, self.config.navigation.node_wait_timeout)
+        time.sleep(self.config.navigation.delay)
+        try:
+            profile_image = self.device.screenshot_png()
+            profile_lines = run_ocr(
+                profile_image,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"个人页面入口识别失败，未点击答题入口：{exc}") from exc
+        if language == "zh":
+            if not any("挑战转正答题" in line.text for line in profile_lines):
+                raise RuntimeError(
+                    "中文个人页面未识别到“挑战转正答题”，为避免盲点已停止导航"
+                )
+            self.app.click_text(
+                "挑战转正答题",
+                self.config.navigation.node_wait_timeout,
+            )
+        else:
+            if not any(
+                line.text.casefold().startswith("take the certification q")
+                for line in profile_lines
+            ):
+                raise RuntimeError(
+                    "英文个人页面未识别到认证答题入口，为避免盲点已停止导航"
+                )
+            self.app.click_text_pattern(
+                r"Take\s+the\s+Certification\s+Q.*",
+                self.config.navigation.node_wait_timeout,
+            )
         time.sleep(self.config.navigation.delay)
 
     def run(self) -> int:
@@ -188,8 +241,15 @@ class QuizWorkflow:
                 exit_code = self._handle_quiz_complete(lines, width, height)
             elif self.nickname_confirm_clicked and kind != "nickname_dialog":
                 exit_code = self._handle_post_nickname_page(kind, lines)
+            elif kind == "quiz_intro":
+                exit_code = self._handle_quiz_intro(lines, width, height)
             elif kind == "question":
-                exit_code = self._handle_question(lines, width, height)
+                exit_code = self._handle_question(
+                    lines,
+                    width,
+                    height,
+                    image=image,
+                )
             elif kind == "captcha":
                 self._confirm_pending("进入验证码页面")
                 exit_code = self._handle_captcha(image, lines, width, height)
@@ -212,6 +272,7 @@ class QuizWorkflow:
         lines: list[OcrLine],
         width: int,
         height: int,
+        image: bytes | None = None,
     ) -> int | None:
         """执行题库优先、模型兜底和答错纠正的普通题流程。"""
         try:
@@ -229,7 +290,7 @@ class QuizWorkflow:
             self._wait_retry("普通题解析失败")
             return None
 
-        question_text = "".join(line.text for line in question_lines)
+        question_text = join_ocr_text(question_lines)
         progress = question_progress(lines)
         option_summary = " / ".join(
             f"{index + 1}.{option.text}" for index, option in enumerate(options)
@@ -249,7 +310,11 @@ class QuizWorkflow:
                 option_summary,
             )
         normalized_question = normalize_quiz_text(question_text)
-        wrong_indices = detect_wrong_answer_options(options)
+        try:
+            wrong_indices = detect_wrong_answer_options(options, image)
+        except RuntimeError as exc:
+            LOGGER.warning("英文答错颜色检测失败，本轮仅使用文字反馈：%s", exc)
+            wrong_indices = detect_wrong_answer_options(options)
         same_as_pending = (
             self.pending is not None
             and normalized_question == self.pending.identity.question_normalized
@@ -445,6 +510,53 @@ class QuizWorkflow:
             self.answered_count,
         )
         self._wait_retry("页面跳转缓冲结束，等待下一轮截图")
+        return None
+
+    def _handle_quiz_intro(
+        self,
+        lines: list[OcrLine],
+        width: int,
+        height: int,
+    ) -> int | None:
+        """点击英文答题欢迎弹窗的 Start，并等待进入普通题页面。"""
+        target = detect_quiz_intro(lines)
+        if target is None:
+            return self._handle_unknown()
+        x, y = random_ocr_click_point(
+            target,
+            self.config.click.jitter,
+            width,
+            height,
+        )
+        LOGGER.info(
+            "英文答题欢迎弹窗处理：action=click_start text=%s "
+            "bbox=(%d,%d,%d,%d) click=(%d,%d) dry_run=%s",
+            target.text,
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+            x,
+            y,
+            self.config.execution.dry_run,
+        )
+        if self.config.execution.dry_run:
+            if self.config.execution.once:
+                return self._finish(0, "once dry-run 英文欢迎弹窗识别成功")
+            self._wait_retry("dry-run 已跳过英文 Start 点击")
+            return None
+        try:
+            self.device.click(x, y)
+        except RuntimeError as exc:
+            return self._handle_action_error("quiz_intro_start", str(exc))
+        if self.config.execution.once:
+            return self._finish(0, "once 已点击英文 Start")
+        wait_page_transition(
+            self.config.click.page_transition_delay_ms,
+            "英文 Start 点击成功，等待进入题目页面",
+            self.answered_count,
+        )
+        self._wait_retry("英文欢迎弹窗跳转缓冲结束，等待下一轮截图")
         return None
 
     def _handle_captcha(
@@ -796,12 +908,19 @@ class QuizWorkflow:
                 return self._finish(0, "once 昵称确认后弹窗仍存在")
             self._wait_retry("昵称确认后弹窗仍存在")
             return None
-        if self.nickname_entered and dialog.input_line is not None:
-            # /input/text 返回成功只代表接口已处理请求；若新截图仍显示占位语，说明
-            # 文本没有真正进入目标输入框，不能继续点击仍可能禁用的确定按钮。
+        if (
+            self.nickname_entered
+            and self.generated_nickname is not None
+            and not self._nickname_text_visible(
+                self.generated_nickname,
+                lines,
+            )
+        ):
+            # /input/text 返回成功只代表接口已处理请求；必须在新截图中识别到完整昵称，
+            # 才能继续点击仍可能禁用的确定按钮。
             self.nickname_entered = False
             LOGGER.warning(
-                "昵称输入接口已返回成功，但最新截图仍显示输入占位语；"
+                "昵称输入接口已返回成功，但最新截图未识别到完整昵称；"
                 "重置输入状态并等待重新定位"
             )
             if self.config.execution.once:
@@ -821,14 +940,7 @@ class QuizWorkflow:
                 return None
 
         if not self.nickname_entered:
-            input_line = dialog.input_line or self.nickname_input_line
-            if input_line is None:
-                LOGGER.warning("昵称弹窗未识别到输入框占位语，本轮不盲点")
-                if self.config.execution.once:
-                    return self._finish(1, "once 昵称输入框识别失败")
-                self._wait_retry("昵称输入框识别失败")
-                return None
-            self.nickname_input_line = input_line
+            input_line = dialog.input_anchor
             input_x, input_y = random_ocr_click_point(
                 input_line,
                 self.config.click.jitter,
@@ -893,10 +1005,13 @@ class QuizWorkflow:
                     return self._finish(1, "once 昵称确定按钮识别失败")
                 self._wait_retry("昵称确定按钮识别失败")
                 return None
-            if refreshed_dialog.input_line is not None:
+            if not self._nickname_text_visible(
+                self.generated_nickname,
+                refreshed_lines,
+            ):
                 self.nickname_entered = False
                 LOGGER.warning(
-                    "昵称输入后最新截图仍显示输入占位语，暂不点击确定"
+                    "昵称输入后最新截图未识别到完整昵称，暂不点击确定"
                 )
                 if self.config.execution.once:
                     return self._finish(1, "once 昵称文本未进入输入框")
@@ -947,29 +1062,43 @@ class QuizWorkflow:
 
         try:
             result_image = self.device.screenshot_png()
-            png_size(result_image)
+            _, result_height = png_size(result_image)
             result_lines = run_ocr(
                 result_image,
                 self.config.ocr.min_score,
                 self.ocr_engine,
             )
-            judgement = self.answer_model.judge_nickname_error(
-                nickname,
-                [line.text for line in result_lines],
-            )
         except Exception as exc:
             return self._handle_nickname_submission_failure(
-                f"提交后截图、OCR 或判断失败：{exc}",
+                f"提交后截图或 OCR 失败：{exc}",
                 "",
                 [],
             )
 
-        if judgement.is_error:
-            return self._handle_nickname_submission_failure(
-                judgement.reason,
-                judgement.suggestion,
-                [line.text for line in result_lines],
+        result_kind = page_kind(result_lines, result_height)
+        if result_kind == "quiz_complete":
+            LOGGER.info(
+                "昵称提交后命中完整完成页，跳过文本模型错误判断：nickname=%s",
+                nickname,
             )
+        else:
+            try:
+                judgement = self.answer_model.judge_nickname_error(
+                    nickname,
+                    [line.text for line in result_lines],
+                )
+            except Exception as exc:
+                return self._handle_nickname_submission_failure(
+                    f"提交后昵称错误判断失败：{exc}",
+                    "",
+                    [line.text for line in result_lines],
+                )
+            if judgement.is_error:
+                return self._handle_nickname_submission_failure(
+                    judgement.reason,
+                    judgement.suggestion,
+                    [line.text for line in result_lines],
+                )
 
         self.nickname_entered = False
         self.nickname_feedback = ""
@@ -988,6 +1117,17 @@ class QuizWorkflow:
             return self._finish(0, "once 昵称输入、提交并判断成功")
         self._wait_retry("昵称确定后的页面跳转缓冲结束，等待下一轮截图")
         return None
+
+    @staticmethod
+    def _nickname_text_visible(
+        nickname: str,
+        lines: list[OcrLine],
+    ) -> bool:
+        """确认 OCR 至少有一行完整包含本次生成昵称，避免误用键盘局部文本。"""
+        target = normalize_quiz_text(nickname)
+        return bool(target) and any(
+            target in normalize_quiz_text(line.text) for line in lines
+        )
 
     def _handle_nickname_submission_failure(
         self,
@@ -1022,15 +1162,15 @@ class QuizWorkflow:
         kind: str,
         lines: list[OcrLine],
     ) -> int | None:
-        """保留昵称确定后的页面处理口，等待实机截图再定义终止条件。"""
+        """昵称确定后等待完整中英文完成页，特征不足时不提前结束。"""
         LOGGER.info(
-            "昵称确定后的页面待补充识别逻辑：type=%s ocr_texts=%s",
+            "昵称确定后尚未命中完整完成页：type=%s ocr_texts=%s",
             kind,
             json.dumps([line.text for line in lines[:20]], ensure_ascii=False),
         )
         if self.config.execution.once:
             return self._finish(0, "once 已捕获昵称确定后的页面")
-        self._wait_retry("昵称确定后的页面逻辑待补充")
+        self._wait_retry("昵称确定后等待完整完成页")
         return None
 
     def _handle_quiz_complete(
