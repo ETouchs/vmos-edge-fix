@@ -34,16 +34,24 @@ export const isProxyContainerNotReadyError = (error: unknown) => {
     (message) =>
       typeof message === 'string' &&
       (/container not ready:\s*no ipv4 found for container/i.test(message) ||
-        /18183\/api\/setProxy[\s\S]*connection refused/i.test(message) ||
+        /18183\/api\/(?:get|set)Proxy[\s\S]*connection refused/i.test(message) ||
         /instance (?:is )?(?:not running|rebooting|starting)/i.test(message) ||
         /实例未运行[，,\s]*当前状态[:：]\s*(?:rebooting|starting)/i.test(message))
+  )
+}
+
+export const isRequestTimeoutError = (error: unknown) => {
+  const candidate = error as { code?: unknown; message?: unknown }
+  return (
+    candidate?.code === 'ECONNABORTED' ||
+    (typeof candidate?.message === 'string' && /timeout of \d+ms exceeded/i.test(candidate.message))
   )
 }
 
 export const retryProxyDeviceOperation = async <T>(
   operation: () => Promise<T>,
   signal?: AbortSignal,
-  options: { timeoutMs?: number; intervalMs?: number } = {}
+  options: { timeoutMs?: number; intervalMs?: number; retryOnTimeout?: boolean } = {}
 ): Promise<T> => {
   const timeoutMs = options.timeoutMs ?? 120 * 1000
   const intervalMs = options.intervalMs ?? 1500
@@ -54,7 +62,12 @@ export const retryProxyDeviceOperation = async <T>(
     try {
       return await operation()
     } catch (error) {
-      if (!isProxyContainerNotReadyError(error)) throw error
+      if (
+        !isProxyContainerNotReadyError(error) &&
+        !(options.retryOnTimeout && isRequestTimeoutError(error))
+      ) {
+        throw error
+      }
       lastError = error
     }
 

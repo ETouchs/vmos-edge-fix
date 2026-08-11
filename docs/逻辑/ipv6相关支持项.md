@@ -210,6 +210,13 @@ GET  http://{host_ip}:18182/android_api/v1/proxy_stop/{db_id}
 [2.2.4批量设置和关闭代理逻辑](./2.2.4批量设置和关闭代理逻辑.md)，当前修复链路见
 [代理设置、关闭与模式切换逻辑](./代理设置关闭与模式切换逻辑.md)。
 
+2026-08-11 增加的开机后代理恢复也沿用同一地址边界：主进程启动请求通过
+`buildApiUrl()` 调用 `/container_api/v1/run`；渲染进程随后使用
+`waitForDeviceRunning()`、`waitForRomReady()`、`getDeviceProxy()` 和
+`replaceDeviceProxy()` 等公共 helper 轮询实例并执行 `proxy_get -> proxy_stop ->
+proxy_set`。这些 helper 均通过 `buildApiUrl()` 构造 URL，因此裸 IPv6 主机地址会在
+authority 中自动添加方括号，没有引入新的 IPv4 专用拼接。
+
 ### 6.4 镜像导入和 2.2.4 主机批量上传
 
 2.2.4“主机面板 -> 批量操作 -> 上传镜像”直接复用该版本的公共 `buildApiUrl()`：

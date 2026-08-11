@@ -21,6 +21,7 @@ export interface OperationRefs {
   setProxyRef: any
   batchProxyRef: any
   batchProxyCheckRef: any
+  startProgressRef: any
   setTimeZoneLanguageRef: any
   execCommandRef: any
   batchInstallRef: any
@@ -360,26 +361,8 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       //     t('cloudPhone.startConfirm', { count: devices.length > 1 ? t('cloudPhone.selectedCount', { count: devices.length }) : '' }),
       //   type: 'warning'
       // },
-      action: async (devices) => {
-        const res = await ipc.invoke<{ startedDevices: Device[]; failedDevices: Device[] }>(
-          DATA_EVENTS.DEVICE_STARTED,
-          devices.map((d) => toRaw(d))
-        )
-        if (res.success && res.data) {
-          const { startedDevices, failedDevices } = res.data
-          if (failedDevices.length > 0) {
-            ElMessage.warning(
-              t('cloudPhone.operationCompleted', {
-                success: startedDevices.length,
-                fail: failedDevices.length
-              })
-            )
-          } else {
-            ElMessage.success(t('cloudPhone.startSuccess', { count: startedDevices.length }))
-          }
-        } else {
-          ElMessage.error(res.error || t('cloudPhone.startFailed'))
-        }
+      action: (devices) => {
+        refs.startProgressRef.value?.init(devices)
       }
     },
     delete: {
@@ -841,7 +824,7 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
    */
   const handleCommand = async (command: string, devices: Device[]) => {
     // 过滤离线设备（除了部分允许离线操作的命令）
-    const offlineSafeCommands = ['sort', 'close-window']
+    const offlineSafeCommands = ['sort', 'close-window', 'delete']
     if (!offlineSafeCommands.includes(command)) {
       const originalCount = devices.length
       devices = devices.filter((d) => d.state !== DeviceState.StateOffline)

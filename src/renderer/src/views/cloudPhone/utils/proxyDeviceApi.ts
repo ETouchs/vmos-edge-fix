@@ -313,14 +313,23 @@ const getProxyAddress = (config: Record<string, any>) => ({
   protocol: normalizeProxyProtocol(config.proxyName ?? config.protocol ?? config.proxyType)
 })
 
-const findLocalProxyForConfig = (
+type LocalProxyMatchResult =
+  | { status: 'matched'; proxy: Proxy }
+  | { status: 'not_found' }
+  | { status: 'ambiguous'; proxies: Proxy[] }
+
+const resolveLocalProxyForConfig = (
   config: Record<string, any>,
   proxies: Proxy[]
-): Proxy | undefined => {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
+): LocalProxyMatchResult => {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return { status: 'not_found' }
+  }
 
   const address = getProxyAddress(config)
-  if (address.hosts.length === 0 || !address.port || !address.protocol) return undefined
+  if (address.hosts.length === 0 || !address.port || !address.protocol) {
+    return { status: 'not_found' }
+  }
 
   const matches = proxies.filter((proxy) => {
     const localHosts = [proxy.host, proxy.ip].map(normalizeProxyHost).filter(Boolean)
@@ -330,8 +339,8 @@ const findLocalProxyForConfig = (
       proxy.protocol === address.protocol
     )
   })
-  // 同一出口三元组可能对应不同账号；无法唯一确定凭据时拒绝自动重设。
-  return matches.length === 1 ? matches[0] : undefined
+  if (matches.length === 1) return { status: 'matched', proxy: matches[0] }
+  return matches.length > 1 ? { status: 'ambiguous', proxies: matches } : { status: 'not_found' }
 }
 
 export interface LocalProxyChain {
@@ -339,16 +348,40 @@ export interface LocalProxyChain {
   transferProxy?: Proxy
 }
 
+export type LocalProxyChainResolution =
+  | { status: 'matched'; chain: LocalProxyChain }
+  | { status: 'not_found' }
+  | { status: 'ambiguous'; proxies: Proxy[] }
+
+const resolveProxyCandidates = (
+  candidates: Record<string, any>[],
+  proxies: Proxy[]
+): LocalProxyMatchResult => {
+  const ambiguousProxies = new Map<string, Proxy>()
+  for (const candidate of candidates) {
+    const result = resolveLocalProxyForConfig(candidate, proxies)
+    if (result.status === 'matched') return result
+    if (result.status === 'ambiguous') {
+      result.proxies.forEach((proxy) => ambiguousProxies.set(proxy.id, proxy))
+    }
+  }
+  return ambiguousProxies.size > 0
+    ? { status: 'ambiguous', proxies: [...ambiguousProxies.values()] }
+    : { status: 'not_found' }
+}
+
 /**
  * Resolve the complete proxy chain from proxy_get. The CBS response orders transfer nodes before
  * the exit node; newer versions also mark the exit node with role=exit.
  */
-export const findLocalProxyChainForSnapshot = (
+export const resolveLocalProxyChainForSnapshot = (
   snapshot: Pick<DeviceProxySnapshot, 'proxyConfig'>,
   proxies: Proxy[]
-): LocalProxyChain | undefined => {
+): LocalProxyChainResolution => {
   const config = snapshot.proxyConfig
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return { status: 'not_found' }
+  }
 
   const nodes = Array.isArray(config.nodes)
     ? config.nodes.filter(
@@ -359,22 +392,33 @@ export const findLocalProxyChainForSnapshot = (
   const exitNodeIndex = nodes.findIndex((node) => node.role === 'exit')
   const resolvedExitIndex = exitNodeIndex >= 0 ? exitNodeIndex : nodes.length - 1
   const exitCandidates = getProxyConfigCandidates(config)
-  const exitProxy = exitCandidates
-    .map((candidate) => findLocalProxyForConfig(candidate, proxies))
-    .find(Boolean)
-  if (!exitProxy) return undefined
+  const exitResult = resolveProxyCandidates(exitCandidates, proxies)
+  if (exitResult.status !== 'matched') return exitResult
 
   const transferConfigs = nodes.filter((_, index) => index !== resolvedExitIndex)
-  if (transferConfigs.length === 0) return { exitProxy }
+  if (transferConfigs.length === 0) {
+    return { status: 'matched', chain: { exitProxy: exitResult.proxy } }
+  }
 
   // The current UI and request builder support one transfer agent. Refuse repair rather than
   // silently dropping part of a longer chain.
-  if (transferConfigs.length !== 1) return undefined
+  if (transferConfigs.length !== 1) return { status: 'not_found' }
 
-  const transferProxy = findLocalProxyForConfig(transferConfigs[0], proxies)
-  if (!transferProxy) return undefined
+  const transferResult = resolveLocalProxyForConfig(transferConfigs[0], proxies)
+  if (transferResult.status !== 'matched') return transferResult
 
-  return { exitProxy, transferProxy }
+  return {
+    status: 'matched',
+    chain: { exitProxy: exitResult.proxy, transferProxy: transferResult.proxy }
+  }
+}
+
+export const findLocalProxyChainForSnapshot = (
+  snapshot: Pick<DeviceProxySnapshot, 'proxyConfig'>,
+  proxies: Proxy[]
+): LocalProxyChain | undefined => {
+  const result = resolveLocalProxyChainForSnapshot(snapshot, proxies)
+  return result.status === 'matched' ? result.chain : undefined
 }
 
 /**

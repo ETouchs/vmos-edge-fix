@@ -30,6 +30,7 @@ import {
   findLocalProxyForSnapshot,
   getDeviceProxy,
   replaceDeviceProxy,
+  resolveLocalProxyChainForSnapshot,
   restartAndReapplyDeviceProxy,
   waitForDeviceRunning,
   waitForRomReady
@@ -344,6 +345,58 @@ describe('proxyDeviceApi', () => {
         [firstProxy, secondProxy]
       )
     ).toBeUndefined()
+    expect(
+      resolveLocalProxyChainForSnapshot(
+        {
+          proxyConfig: {
+            ip: firstProxy.host,
+            port: firstProxy.port,
+            proxyName: firstProxy.protocol
+          }
+        },
+        [firstProxy, secondProxy]
+      )
+    ).toEqual({ status: 'ambiguous', proxies: [firstProxy, secondProxy] })
+  })
+
+  test('reports duplicate transfer proxy records as ambiguous', () => {
+    const exitProxy = {
+      id: 'exit-proxy',
+      protocol: 'socks5',
+      host: 'exit.example.com',
+      port: 1080
+    } as Proxy
+    const firstTransferProxy = {
+      id: 'transfer-1',
+      protocol: 'ss',
+      host: 'transfer.example.com',
+      port: 10021
+    } as Proxy
+    const secondTransferProxy = { ...firstTransferProxy, id: 'transfer-2' } as Proxy
+
+    expect(
+      resolveLocalProxyChainForSnapshot(
+        {
+          proxyConfig: {
+            nodes: [
+              {
+                role: 'transit',
+                ip: firstTransferProxy.host,
+                port: firstTransferProxy.port,
+                proxyName: firstTransferProxy.protocol
+              },
+              {
+                role: 'exit',
+                ip: exitProxy.host,
+                port: exitProxy.port,
+                proxyName: exitProxy.protocol
+              }
+            ]
+          }
+        },
+        [exitProxy, firstTransferProxy, secondTransferProxy]
+      )
+    ).toEqual({ status: 'ambiguous', proxies: [firstTransferProxy, secondTransferProxy] })
   })
 
   test('does not repair a chained proxy when the transfer node cannot be restored', () => {

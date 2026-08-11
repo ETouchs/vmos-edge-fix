@@ -101,14 +101,17 @@ import { RequestQueue, type RequestTask } from '@renderer/utils/requestQueue'
 import { useI18n } from 'vue-i18n'
 import {
   buildProxySetParamsFromSnapshot,
-  findLocalProxyChainForSnapshot,
   getDeviceProxy,
   replaceDeviceProxy,
+  resolveLocalProxyChainForSnapshot,
   type DeviceProxySnapshot
 } from '../utils/proxyDeviceApi'
 import { checkGoogleConnectivity } from '../utils/googleConnectivity'
 
 const { t } = useI18n()
+
+const getProxyRecordLabels = (proxies: Proxy[]) =>
+  proxies.map((proxy) => `${proxy.name || proxy.id} (ID: ${proxy.id})`).join('、')
 
 type ProxyCheckPhase =
   | 'checking_proxy'
@@ -285,16 +288,21 @@ const runDeviceCheck = async (task: RequestTask): Promise<ProxyCheckTaskData> =>
     return createTaskData(snapshot, googleResult.connected, googleResult.error)
   }
 
-  const localProxyChain = findLocalProxyChainForSnapshot(snapshot, localProxies.value)
-  if (!localProxyChain) {
+  const localProxyResolution = resolveLocalProxyChainForSnapshot(snapshot, localProxies.value)
+  if (localProxyResolution.status !== 'matched') {
     return createTaskData(
       snapshot,
       googleResult.connected,
       googleResult.error,
       undefined,
-      t('cloudPhone.proxyCheckRepairProxyNotFound')
+      localProxyResolution.status === 'ambiguous'
+        ? t('cloudPhone.proxyCheckRepairProxyAmbiguous', {
+            proxies: getProxyRecordLabels(localProxyResolution.proxies)
+          })
+        : t('cloudPhone.proxyCheckRepairProxyNotFound')
     )
   }
+  const localProxyChain = localProxyResolution.chain
 
   const resetParams = buildProxySetParamsFromSnapshot(
     snapshot,
