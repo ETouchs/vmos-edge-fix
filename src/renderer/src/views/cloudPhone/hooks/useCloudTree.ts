@@ -27,6 +27,8 @@ const activeDeviceStates = new Set<string>([
   DeviceState.StateDownloading
 ])
 
+const ACTIVE_ONLY_STORAGE_KEY = 'cloudPhoneActiveOnly'
+
 export interface TreeNode {
   id: string
   type: 'group' | 'host' | 'device'
@@ -49,7 +51,7 @@ export function useCloudTree(onDataChanged?: () => void) {
   const expandedKeys = ref<string[]>([])
   const searchText = ref('')
   const groupingMode = ref<'host' | 'device'>('device')
-  const activeOnly = ref(false)
+  const activeOnly = ref(store.get(ACTIVE_ONLY_STORAGE_KEY) === true)
 
   watch(
     () => groupingMode.value,
@@ -57,6 +59,10 @@ export function useCloudTree(onDataChanged?: () => void) {
       store.set('groupingMode', newVal)
     }
   )
+
+  watch(activeOnly, (newVal) => {
+    store.set(ACTIVE_ONLY_STORAGE_KEY, newVal)
+  })
 
   // 使用 Map 替代递归查找 (O(1) 访问)
   // nodeMap: 存储所有节点的引用 (GroupId -> Node, HostId -> Node, DeviceId -> Node)
