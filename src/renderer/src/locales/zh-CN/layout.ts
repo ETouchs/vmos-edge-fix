@@ -15,6 +15,6 @@ export default {
   proxy: '代理',
   phone: '手机',
   automation: 'AI 工作流',
-  customScenes: '自定义场景',
+  customScenes: '场景',
   aiAgent: 'AI Agent'
 }

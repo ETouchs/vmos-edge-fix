@@ -3,7 +3,7 @@
     <header class="window-header">
       <div class="window-title">
         <el-icon><MagicStick /></el-icon>
-        <span>自定义场景</span>
+        <span>场景</span>
       </div>
       <div class="window-controls">
         <button @click="ipc.minimize()">
@@ -32,7 +32,7 @@
         </div>
       </div>
 
-      <el-empty v-if="!loading && scenes.length === 0" description="还没有导入自定义场景">
+      <el-empty v-if="!loading && scenes.length === 0" description="还没有导入场景">
         <el-button type="primary" :icon="Upload" @click="addDialogRef?.open()">
           导入第一个场景
         </el-button>
@@ -609,7 +609,7 @@ const stopRunUpdate = ipc.on<SceneRunRecord>(CUSTOM_SCENE_EVENTS.RUN_UPDATED, (r
 })
 
 onMounted(async () => {
-  document.title = 'VMOS Edge - 自定义场景'
+  document.title = 'VMOS Edge - 场景'
   await Promise.all([loadScenes(), loadRuns()])
 })
 onUnmounted(stopRunUpdate)

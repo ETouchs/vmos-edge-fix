@@ -63,7 +63,7 @@ class WindowManager {
       frame: false,
       autoHideMenuBar: true,
       backgroundColor: '#f5f7fa',
-      title: 'VMOS Edge - 自定义场景',
+      title: 'VMOS Edge - 场景',
       ...(process.platform === 'win32' ? { icon: iconWin } : { icon }),
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
@@ -74,7 +74,7 @@ class WindowManager {
     win.loadURL(`${url}?winType=scene#/custom-scenes`)
     win.on('page-title-updated', (event) => {
       event.preventDefault()
-      win.setTitle('VMOS Edge - 自定义场景')
+      win.setTitle('VMOS Edge - 场景')
     })
     win.once('ready-to-show', () => win.show())
     win.webContents.setWindowOpenHandler(({ url: target }) => {

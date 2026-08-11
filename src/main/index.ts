@@ -284,7 +284,7 @@ app.on('before-quit', (event) => {
     const result = dialog.showMessageBoxSync({
       type: 'warning',
       title: '场景仍在执行',
-      message: '退出应用将停止所有正在执行和排队的自定义场景。',
+      message: '退出应用将停止所有正在执行和排队的场景。',
       detail: '隐藏到托盘不会停止任务。',
       buttons: ['取消', '停止任务并退出'],
       defaultId: 1,
