@@ -13,7 +13,11 @@ vi.mock('@shared/api', () => ({
       SET_PROXY: '/android_api/v1/proxy_set',
       GET_CLOUD_PHONE_PROXY: '/android_api/v1/proxy_get',
       GET_DB: '/container_api/v1/get_db',
-      GET_ROM_STATUS: '/container_api/v1/rom_status'
+      GET_ROM_STATUS: '/container_api/v1/rom_status',
+      SET_DEVICE_COUNTRY: '/android_api/v1/country_set',
+      SET_DEVICE_LANGUAGE: '/android_api/v1/language_set',
+      SET_DEVICE_TIMEZONE: '/android_api/v1/timezone_set',
+      SET_DEVICE_LOCATION: '/android_api/v1/gps_inject'
     }
   },
   buildApiUrl: (host: string, path: string) => `http://${host}:18182${path}`,
@@ -30,6 +34,7 @@ import {
   waitForDeviceRunning,
   waitForRomReady
 } from '../proxyDeviceApi'
+import { applyDeviceSimulationProfile } from '../proxySimulation'
 
 const device = {
   id: 'device-1',
@@ -480,6 +485,25 @@ describe('proxyDeviceApi', () => {
     expect(apiMocks.post).toHaveBeenCalledTimes(1)
     expect(findLogDetails(warnSpy.mock.calls, 'proxy_replace_retrying')).toEqual(
       expect.objectContaining({ errorKind: 'container_not_ready' })
+    )
+  })
+
+  test('retries simulation profile writes while the instance is starting', async () => {
+    apiMocks.post
+      .mockRejectedValueOnce({ msg: '实例未运行，当前状态: starting' })
+      .mockResolvedValueOnce({ code: 200 })
+
+    await applyDeviceSimulationProfile(
+      device,
+      { enabled: true, country: 'US', isRestart: true },
+      { applyGps: false, retryTimeoutMs: 100, retryIntervalMs: 0 }
+    )
+
+    expect(apiMocks.post).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post).toHaveBeenLastCalledWith(
+      'http://192.168.10.228:18182/android_api/v1/country_set/EDGE001',
+      { country: 'US' },
+      { signal: undefined, timeout: 20000 }
     )
   })
 

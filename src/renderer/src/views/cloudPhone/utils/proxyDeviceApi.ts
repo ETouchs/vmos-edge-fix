@@ -1,6 +1,7 @@
 import type { Device, Proxy } from '@shared/ipc/data.types'
 import { API_CONFIG, buildApiUrl, request } from '@shared/api'
 import { buildProxyPayload } from './proxyPayload'
+import { isProxyContainerNotReadyError } from './proxyOperationRetry'
 
 export type ProxyOperationPhase =
   | 'closing_proxy'
@@ -36,7 +37,7 @@ const logProxyOperation = (
 }
 
 const getErrorKind = (error: unknown) => {
-  if (isContainerNotReadyError(error)) return 'container_not_ready'
+  if (isProxyContainerNotReadyError(error)) return 'container_not_ready'
   if (error instanceof Error) return error.name
 
   if (typeof error === 'object' && error !== null) {
@@ -212,28 +213,6 @@ export const waitForRomReady = async (
     })
     throw error
   }
-}
-
-const isContainerNotReadyError = (error: unknown) => {
-  const candidate = error as {
-    msg?: unknown
-    message?: unknown
-    response?: { data?: { msg?: unknown; message?: unknown } }
-  }
-  const messages = [
-    candidate?.msg,
-    candidate?.message,
-    candidate?.response?.data?.msg,
-    candidate?.response?.data?.message
-  ]
-  return messages.some(
-    (message) =>
-      typeof message === 'string' &&
-      (/container not ready:\s*no ipv4 found for container/i.test(message) ||
-        /18183\/api\/setProxy[\s\S]*connection refused/i.test(message) ||
-        /instance (?:is )?(?:not running|rebooting|starting)/i.test(message) ||
-        /实例未运行[，,\s]*当前状态[:：]\s*(?:rebooting|starting)/i.test(message))
-  )
 }
 
 export const stopDeviceProxy = async (device: Device, signal?: AbortSignal) => {
@@ -537,7 +516,7 @@ export const replaceDeviceProxy = async (
       })
       return response
     } catch (error) {
-      if (!isContainerNotReadyError(error)) {
+      if (!isProxyContainerNotReadyError(error)) {
         logProxyOperation('error', 'proxy_replace_failed', {
           ...getDeviceLogContext(device),
           durationMs: durationSince(startedAt),

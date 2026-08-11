@@ -1,7 +1,7 @@
 {
   "name": "vmos-edge-desktop",
   "productName": "VMOS Edge Fix",
-  "version": "2.1.5-fix-10",
+  "version": "2.1.5-fix-12",
   "description": "VMOS Edge Desktop",
   "main": "./out/main/index.js",
   "author": "VMOS Edge",
@@ -16,7 +16,8 @@
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
     "build:scenes": "node scripts/build-scenes.cjs",
-    "build:pack": "npm run build:scenes && npm run build",
+    "clean:dist": "node scripts/clean-dist.cjs",
+    "build:pack": "npm run clean:dist && npm run build:scenes && npm run build",
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build:pack && electron-builder --dir",
     "build:win": "npm run build:pack && electron-builder --win",
