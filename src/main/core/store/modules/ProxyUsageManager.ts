@@ -56,13 +56,18 @@ export class ProxyUsageManager {
   }
 
   /**
-   * proxy_get 的 nodes 同时包含中转和出口。只有 role=exit 的节点可以代表
-   * 机器实际使用的代理；中转节点绝不能参与代理库匹配。
+   * proxy_get 的 nodes 同时包含中转和出口。新版接口用 role=exit 标记出口；
+   * 旧版接口没有 role，仍按既有的“中转在前、出口在后”顺序取最后一个节点。
    */
   private getExitConfig(config: any): any | undefined {
     const nodes = Array.isArray(config?.nodes) ? config.nodes : []
     const exitNode = nodes.find((node) => node?.role === 'exit')
     if (exitNode) return exitNode
+
+    // 旧版 CBS 不返回 role；nodes 的最后一个节点是出口。若已经出现其他 role，
+    // 说明回包采用新版结构，此时不能把 transit 等节点误当成出口。
+    const hasExplicitRole = nodes.some((node) => Boolean(node?.role))
+    if (nodes.length > 0 && !hasExplicitRole) return nodes[nodes.length - 1]
 
     // 兼容没有 nodes 的旧接口：顶层 proxy_config 本身就是出口配置。
     return nodes.length === 0 ? config : undefined
@@ -86,7 +91,9 @@ export class ProxyUsageManager {
       ssr: 'ssr',
       vless: 'vless'
     }
-    const rawProtocol = String(config?.proxyName || config?.protocol || config?.proxyType || '').toLowerCase()
+    const rawProtocol = String(
+      config?.proxyName || config?.protocol || config?.proxyType || ''
+    ).toLowerCase()
     return protocolMap[rawProtocol]
   }
 
@@ -116,15 +123,15 @@ export class ProxyUsageManager {
 
   private hasSameExitIdentity(localConfig: Record<string, any>, exitConfig: any): boolean {
     const fieldPairs: Array<[string[], string[]]> = [
-      [['account'], ['account', 'username']],
-      [['username'], ['username', 'account']],
       [['password'], ['password']],
       [['uuid'], ['uuid']],
       [['id'], ['id', 'uuid']],
       [['cipher'], ['cipher']]
     ]
     return fieldPairs.every(([remoteFields, localFields]) => {
-      const remoteValue = remoteFields.map((field) => exitConfig?.[field]).find((value) => value != null)
+      const remoteValue = remoteFields
+        .map((field) => exitConfig?.[field])
+        .find((value) => value != null)
       if (remoteValue == null) return true
       const localValue = localFields
         .map((field) => localConfig[field])
@@ -153,7 +160,8 @@ export class ProxyUsageManager {
     if (!protocol || !host || !port) return []
 
     return proxies.filter((proxy) => {
-      if (proxy.protocol !== protocol || proxy.host !== host || Number(proxy.port) !== port) return false
+      if (proxy.protocol !== protocol || proxy.host !== host || Number(proxy.port) !== port)
+        return false
 
       const localConfig = this.getComparableProxyConfig(proxy)
       if (['http', 'https', 'socks5'].includes(protocol)) {
@@ -165,7 +173,8 @@ export class ProxyUsageManager {
       }
 
       // 非标准协议的响应字段随服务版本不同而不同。只比对服务明确返回的
-      // 身份字段，避免把中转参数、节点名等非出口身份字段带入判断。
+      // 身份字段。CBS 可能为 SS 等协议生成运行时 account，它不是本地代理
+      // 配置的身份字段，不能参与匹配。
       return this.hasSameExitIdentity(localConfig, exitConfig)
     })
   }
@@ -240,6 +249,16 @@ export class ProxyUsageManager {
     return this.bindingDao.getByProxyId(proxyId)
   }
 
+  public getActiveProxiesForDevice(device: Device): Proxy[] {
+    const proxiesById = new Map(
+      this.proxyDao.getAllProxies().map((proxy) => [proxy.id, proxy] as const)
+    )
+    return this.bindingDao.getActiveByDeviceKey(this.getDeviceKey(device)).flatMap((binding) => {
+      const proxy = proxiesById.get(binding.proxyId)
+      return proxy ? [proxy] : []
+    })
+  }
+
   public attachSummaries(proxies: Proxy[]): Proxy[] {
     const summaries = this.bindingDao.getSummaries()
     return proxies.map((proxy) => ({
@@ -306,11 +325,11 @@ export class ProxyUsageManager {
             const exitConfig = this.getExitConfig(config)
             const hasProxy = Boolean(
               this.isProxyEnabled(config) &&
-                (exitConfig?.proxyType ||
-                  exitConfig?.proxyName ||
-                  exitConfig?.ip ||
-                  exitConfig?.proxyHash ||
-                  config?.proxyHash)
+              (exitConfig?.proxyType ||
+                exitConfig?.proxyName ||
+                exitConfig?.ip ||
+                exitConfig?.proxyHash ||
+                config?.proxyHash)
             )
             this.unbindDevice(device, hasProxy ? 'replaced' : 'closed')
             result.unmatched++

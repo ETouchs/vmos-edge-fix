@@ -245,6 +245,14 @@ export function registerProxyHandlers() {
     }
   })
 
+  handle<Device, Proxy[]>(PROXY_EVENTS.GET_ACTIVE_PROXIES_FOR_DEVICE, async (device) => {
+    try {
+      return { success: true, data: proxyUsageManager.getActiveProxiesForDevice(device) }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
   handle<void, ProxyBindingReconcileResult>(PROXY_EVENTS.RECONCILE_BINDINGS, async () => {
     try {
       return { success: true, data: await proxyUsageManager.reconcileBindings() }

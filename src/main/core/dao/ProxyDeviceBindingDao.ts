@@ -17,6 +17,16 @@ export class ProxyDeviceBindingDao extends BaseDao<ProxyDeviceBinding> {
       .all(proxyId) as ProxyDeviceBinding[]
   }
 
+  public getActiveByDeviceKey(deviceKey: string): ProxyDeviceBinding[] {
+    return this.dbInstance.db
+      .prepare(
+        `SELECT * FROM proxy_device_bindings
+         WHERE deviceKey = ? AND status = 'active'
+         ORDER BY lastBoundAt DESC`
+      )
+      .all(deviceKey) as ProxyDeviceBinding[]
+  }
+
   public getSummaries(): Map<string, ProxyUsageSummary> {
     const rows = this.dbInstance.db
       .prepare(

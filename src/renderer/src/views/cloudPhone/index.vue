@@ -639,28 +639,24 @@ const batchOperationGroups = computed(() => {
   )
   const groups = [
     {
-      label: t('cloudPhone.batchOperationRunControl'),
-      commands: ['start', 'restart', 'shutdown', 'backup']
-    },
-    {
-      label: t('cloudPhone.batchOperationDeviceManagement'),
-      commands: ['renew', 'reset', 'delete']
-    },
-    {
       label: t('cloudPhone.batchOperationProxyNetwork'),
       commands: ['batch-set-proxy', 'batch-close-proxy', 'batch-proxy-check']
     },
     {
-      label: t('cloudPhone.batchOperationScriptFile'),
-      commands: [
-        'execute-command',
-        'batch-execute-script',
-        'close-script-execution',
-        'batch-install',
-        'batch-upload',
-        'modify-location',
-        'modify-system-properties'
-      ]
+      label: t('cloudPhone.batchOperationFile'),
+      commands: ['batch-install', 'batch-upload']
+    },
+    {
+      label: t('cloudPhone.batchOperationRunControl'),
+      commands: ['start', 'restart', 'shutdown', 'delete']
+    },
+    {
+      label: t('cloudPhone.batchOperationDeviceManagement'),
+      commands: ['backup', 'renew', 'reset', 'modify-location', 'modify-system-properties']
+    },
+    {
+      label: t('cloudPhone.batchOperationScript'),
+      commands: ['execute-command', 'batch-execute-script', 'close-script-execution']
     },
     {
       label: t('cloudPhone.batchOperationWindowInfo'),

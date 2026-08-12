@@ -54,6 +54,18 @@
           }}</el-tag>
         </el-form-item>
       </template>
+      <el-form-item
+        v-if="hasCurrentProxyConfig"
+        :label="t('cloudPhone.currentProxyRecord')"
+        prop="currentProxyRecord"
+      >
+        <div v-if="currentProxyRecords.length" class="current-proxy-records">
+          <el-tag v-for="proxy in currentProxyRecords" :key="proxy.id" size="small">
+            {{ proxy.name }}
+          </el-tag>
+        </div>
+        <span v-else>-</span>
+      </el-form-item>
       <el-form-item prop="engineType">
         <template #label>
           <span class="engine-type-label">
@@ -290,10 +302,7 @@ import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
-import {
-  applyDeviceProxy,
-  type ProxyOperationPhase
-} from '../utils/proxyDeviceApi'
+import { applyDeviceProxy, type ProxyOperationPhase } from '../utils/proxyDeviceApi'
 import { mergeProxyConfig } from '../utils/proxyPayload'
 import {
   applyDeviceSimulationProfile,
@@ -325,6 +334,7 @@ const currentProxy = ref<any>({
   port: '',
   nodes: []
 })
+const currentProxyRecords = ref<Proxy[]>([])
 const proxyList = ref<Proxy[]>([])
 const proxyGroups = ref<Group[]>([])
 const formRef = ref<InstanceType<typeof ElForm>>()
@@ -346,6 +356,11 @@ const confirmButtonText = computed(() =>
   loading.value && operationPhase.value
     ? t(operationPhaseLabelKeys[operationPhase.value])
     : t('common.confirm')
+)
+const hasCurrentProxyConfig = computed(
+  () =>
+    currentProxy.value.nodes?.length > 0 ||
+    Boolean(currentProxy.value.proxyType && currentProxy.value.host && currentProxy.value.port)
 )
 // 所有协议都支持检测
 const checkVisible = computed(() => {
@@ -376,6 +391,7 @@ const handleClose = () => {
   formRef.value?.resetFields()
   testResult.value = null
   operationPhase.value = null
+  currentProxyRecords.value = []
   currentDevice.value = null
   visible.value = false
 }
@@ -573,9 +589,7 @@ const handleSave = () => {
         const device = currentDevice.value as Device
         const simulationProfile =
           simulationEnabled && proxy ? buildProxySimulationProfile(proxy, false) : undefined
-        const currentLocale = simulationProfile
-          ? await getDeviceLocaleSnapshot(device)
-          : undefined
+        const currentLocale = simulationProfile ? await getDeviceLocaleSnapshot(device) : undefined
         const restartRequired = Boolean(
           simulationProfile?.country && simulationProfile.country !== currentLocale?.country
         )
@@ -668,6 +682,21 @@ const getCloudPhoneProxy = async () => {
     // 当前代理仅用于回显，查询失败不阻止用户重新设置。
   }
 }
+const getCurrentProxyRecords = async () => {
+  const device = currentDevice.value
+  if (!device) {
+    currentProxyRecords.value = []
+    return
+  }
+
+  try {
+    const res = await ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_ACTIVE_PROXIES_FOR_DEVICE, toRaw(device))
+    if (currentDevice.value !== device) return
+    currentProxyRecords.value = res.success ? res.data || [] : []
+  } catch {
+    if (currentDevice.value === device) currentProxyRecords.value = []
+  }
+}
 const getProxy = async () => {
   const [proxyRes, groupRes] = await Promise.all([
     ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES),
@@ -676,7 +705,7 @@ const getProxy = async () => {
   if (proxyRes.success && groupRes.success) {
     proxyList.value = proxyRes.data || []
     proxyGroups.value = (groupRes.data || []).filter((group) => group.type === 'proxy')
-    getCloudPhoneProxy()
+    await Promise.all([getCloudPhoneProxy(), getCurrentProxyRecords()])
   } else {
     ElMessage.error(proxyRes.error || groupRes.error || t('common.loadFailed'))
   }
@@ -688,6 +717,7 @@ const refreshProxyUsage = async () => {
     if (!reconcileRes.success || !visible.value) return
     const proxyRes = await ipc.invoke<Proxy[]>(PROXY_EVENTS.GET_PROXIES)
     if (proxyRes.success) proxyList.value = proxyRes.data || []
+    await getCurrentProxyRecords()
   } catch (error) {
     console.warn('[SetProxy] Failed to refresh proxy usage', error)
   }
@@ -713,6 +743,14 @@ const handleCheckStrategyChange = () => {
 
 const init = (device: Device) => {
   currentDevice.value = device
+  currentProxyRecords.value = []
+  Object.assign(currentProxy.value, {
+    engineType: 0,
+    proxyType: '',
+    host: '',
+    port: '',
+    nodes: []
+  })
   void getProxy().finally(() => {
     void refreshProxyUsage()
   })
@@ -748,6 +786,12 @@ defineExpose({
   .manage-link {
     font-size: 12px;
   }
+}
+
+.current-proxy-records {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .proxy-info-wrapper {
