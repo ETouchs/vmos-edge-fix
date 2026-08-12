@@ -39,8 +39,11 @@ class ScenePackagingTest(unittest.TestCase):
             self.assertFalse(any("__pycache__" in name for name in names))
             checksums = json.loads(archive.read("checksums.json"))
             manifest = json.loads(archive.read("manifest.json"))
+            requirements = archive.read("requirements.txt").decode("utf-8")
             self.assertIn("manifest.json", checksums)
             self.assertNotIn("checksums.json", checksums)
+            self.assertEqual(manifest["version"], "1.8.5")
+            self.assertIn("socksio>=1.0.0", requirements)
             self.assertEqual(manifest["resources"][0]["name"], "题库")
             self.assertEqual(
                 manifest["resources"][0]["actions"],
@@ -63,6 +66,7 @@ class ScenePackagingTest(unittest.TestCase):
             self.assertIn("answer_model.api_key", form_paths)
             self.assertIn("execution.retry_interval_range", form_paths)
             self.assertNotIn("payload/bilibili/quiz/config.form.yaml", names)
+            self.assertNotIn("payload/bilibili/quiz/test.py", names)
             self.assertIn("payload/bilibili/quiz/validate_hook.py", names)
             for name, expected in checksums.items():
                 self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(), expected)
@@ -97,8 +101,8 @@ class ScenePackagingTest(unittest.TestCase):
             names = set(archive.namelist())
             manifest = json.loads(archive.read("manifest.json"))
             self.assertEqual(manifest["name"], "BI站接码登录")
-            self.assertEqual(manifest["version"], "2.1.7")
-            self.assertEqual(manifest["configVersion"], 3)
+            self.assertEqual(manifest["version"], "2.2.0")
+            self.assertEqual(manifest["configVersion"], 4)
             self.assertEqual(
                 manifest["validationHook"],
                 "payload/bilibili/login/validate_hook.py",
@@ -188,6 +192,19 @@ groups:
         self.assertEqual(second_runtime.device_id, "DEVICE-B")
         self.assertEqual(second_runtime.device_host, "192.0.2.20")
         self.assertEqual(second_runtime.request_timeout, 15)
+        with self.assertRaises(SystemExit):
+            parse_arguments(
+                [
+                    "--config",
+                    "bilibili/quiz/config.template.yaml",
+                    "--device-id",
+                    "DEVICE-C",
+                    "--device-host",
+                    "192.0.2.30",
+                    "--request-timeout",
+                    "nan",
+                ]
+            )
 
 
 if __name__ == "__main__":

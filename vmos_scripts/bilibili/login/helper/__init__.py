@@ -11,6 +11,7 @@ from .runtime import LoginRuntimeParameters, load_runtime_parameters
 from .sms import (
     ActivationLease,
     GrizzlySmsClient,
+    GrizzlySmsRequestError,
     NationalPhoneNumber,
     SmsActivation,
     SmsCountry,
@@ -30,6 +31,7 @@ __all__ = [
     "SliderCaptchaLayout",
     "ActivationLease",
     "GrizzlySmsClient",
+    "GrizzlySmsRequestError",
     "NationalPhoneNumber",
     "SmsActivation",
     "SmsCountry",

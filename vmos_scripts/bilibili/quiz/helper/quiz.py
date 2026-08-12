@@ -408,6 +408,11 @@ def extract_quiz(
         if len(groups) > 6:
             break
     options = [_merge_ocr_lines(group) for group in groups[:option_count or 6]]
+    if option_count is not None and len(options) != option_count:
+        raise RuntimeError(
+            "固定选项数未完整识别："
+            f"expected={option_count} actual={len(options)}"
+        )
     LOGGER.debug(
         "题目解析完成：question_lines=%d candidates=%d options=%d",
         len(question_lines),

@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
+MAX_NAVIGATION_DELAY = 60.0
+MAX_NODE_WAIT_TIMEOUT = 120_000
+MAX_COUNTRY_SCROLL_LIMIT = 500
+MAX_CAPTCHA_MODEL_TIMEOUT = 300.0
+MAX_CAPTCHA_ATTEMPTS = 20
+MAX_CAPTCHA_SWIPE_DURATION_MS = 10_000
+MAX_CAPTCHA_CLICK_JITTER = 100
+MAX_SMS_REQUEST_TIMEOUT = 60.0
+MAX_SMS_POLL_INTERVAL = 30.0
+MAX_SMS_POLL_ATTEMPTS = 600
+MIN_SMS_ACTIVATION_TIMEOUT = 120.0
+MAX_SMS_ACTIVATION_TIMEOUT = 600.0
+MAX_SMS_VERIFICATION_ROUNDS = 2
+MAX_SMS_NUMBER_RETRIES = 3
 
 
 @dataclass(frozen=True)
@@ -56,9 +71,11 @@ class SmsConfig:
     """Grizzly SMS 认证、轮询和换号限制。"""
 
     api_key: str
+    max_price: float
     request_timeout: float
     poll_interval: float
     poll_attempts: int
+    activation_timeout: float
     verification_round_limit: int
     number_retry_limit: int
 
@@ -124,7 +141,10 @@ def _number(value: dict[str, Any], key: str, path: str) -> float:
     item = value[key]
     if isinstance(item, bool) or not isinstance(item, (int, float)):
         raise RuntimeError(f"配置项 {path}.{key} 必须是数字")
-    return float(item)
+    number = float(item)
+    if not math.isfinite(number):
+        raise RuntimeError(f"配置项 {path}.{key} 必须是有限数字")
+    return number
 
 
 def _int(value: dict[str, Any], key: str, path: str) -> int:
@@ -208,10 +228,21 @@ def load_config(path: Path) -> LoginConfig:
     )
     if min(navigation.start_delay, navigation.page_delay, navigation.input_delay) < 0:
         raise RuntimeError("navigation 的等待时间不能小于 0")
-    if navigation.node_wait_timeout < 0:
-        raise RuntimeError("配置项 navigation.node_wait_timeout 不能小于 0")
-    if navigation.country_scroll_limit < 1:
-        raise RuntimeError("配置项 navigation.country_scroll_limit 必须大于 0")
+    if (
+        max(navigation.start_delay, navigation.page_delay, navigation.input_delay)
+        > MAX_NAVIGATION_DELAY
+    ):
+        raise RuntimeError(f"navigation 的单次等待时间不能超过 {MAX_NAVIGATION_DELAY:g} 秒")
+    if not 0 <= navigation.node_wait_timeout <= MAX_NODE_WAIT_TIMEOUT:
+        raise RuntimeError(
+            "配置项 navigation.node_wait_timeout 必须在 0 到 "
+            f"{MAX_NODE_WAIT_TIMEOUT} 之间"
+        )
+    if not 1 <= navigation.country_scroll_limit <= MAX_COUNTRY_SCROLL_LIMIT:
+        raise RuntimeError(
+            "配置项 navigation.country_scroll_limit 必须在 1 到 "
+            f"{MAX_COUNTRY_SCROLL_LIMIT} 之间"
+        )
 
     ocr_data = _mapping(root["ocr"], "ocr")
     _keys(ocr_data, "ocr", {"min_score"})
@@ -227,8 +258,11 @@ def load_config(path: Path) -> LoginConfig:
     )
     if not model.base_url.startswith(("http://", "https://")):
         raise RuntimeError("配置项 captcha_model.base_url 必须是 HTTP 或 HTTPS 地址")
-    if not model.name or model.timeout <= 0:
-        raise RuntimeError("captcha_model.name 不能为空且 timeout 必须大于 0")
+    if not model.name or not 0 < model.timeout <= MAX_CAPTCHA_MODEL_TIMEOUT:
+        raise RuntimeError(
+            "captcha_model.name 不能为空且 timeout 必须在 0 到 "
+            f"{MAX_CAPTCHA_MODEL_TIMEOUT:g} 秒之间"
+        )
 
     captcha_data = _mapping(root["captcha"], "captcha")
     _keys(
@@ -261,8 +295,20 @@ def load_config(path: Path) -> LoginConfig:
         _int(captcha_data, "swipe_duration_ms", "captcha"),
         _int(captcha_data, "click_jitter", "captcha"),
     )
-    if min(captcha.max_attempts, captcha.swipe_duration_ms, captcha.click_jitter) < 1:
-        raise RuntimeError("captcha 的次数、滑动时长和点击偏移必须大于 0")
+    if not 1 <= captcha.max_attempts <= MAX_CAPTCHA_ATTEMPTS:
+        raise RuntimeError(
+            f"captcha.max_attempts 必须在 1 到 {MAX_CAPTCHA_ATTEMPTS} 之间"
+        )
+    if not 1 <= captcha.swipe_duration_ms <= MAX_CAPTCHA_SWIPE_DURATION_MS:
+        raise RuntimeError(
+            "captcha.swipe_duration_ms 必须在 1 到 "
+            f"{MAX_CAPTCHA_SWIPE_DURATION_MS} 之间"
+        )
+    if not 1 <= captcha.click_jitter <= MAX_CAPTCHA_CLICK_JITTER:
+        raise RuntimeError(
+            "captcha.click_jitter 必须在 1 到 "
+            f"{MAX_CAPTCHA_CLICK_JITTER} 之间"
+        )
 
     sms_data = _mapping(root["sms"], "sms")
     _keys(
@@ -270,25 +316,66 @@ def load_config(path: Path) -> LoginConfig:
         "sms",
         {
             "api_key",
+            "max_price",
             "request_timeout",
             "poll_interval",
             "poll_attempts",
+            "activation_timeout",
             "verification_round_limit",
             "number_retry_limit",
         },
     )
     sms = SmsConfig(
         _string(sms_data, "api_key", "sms"),
+        _number(sms_data, "max_price", "sms"),
         _number(sms_data, "request_timeout", "sms"),
         _number(sms_data, "poll_interval", "sms"),
         _int(sms_data, "poll_attempts", "sms"),
+        _number(sms_data, "activation_timeout", "sms"),
         _int(sms_data, "verification_round_limit", "sms"),
         _int(sms_data, "number_retry_limit", "sms"),
     )
-    if min(sms.request_timeout, sms.poll_interval) <= 0:
-        raise RuntimeError("sms.request_timeout 和 sms.poll_interval 必须大于 0")
-    if min(sms.poll_attempts, sms.verification_round_limit) < 1 or sms.number_retry_limit < 0:
-        raise RuntimeError("sms 的轮询次数和验证轮数必须大于 0，换号次数不能小于 0")
+    if sms.max_price <= 0:
+        raise RuntimeError("sms.max_price 必须大于 0")
+    if not 0 < sms.request_timeout <= MAX_SMS_REQUEST_TIMEOUT:
+        raise RuntimeError(
+            f"sms.request_timeout 必须在 0 到 {MAX_SMS_REQUEST_TIMEOUT:g} 秒之间"
+        )
+    if not 0 < sms.poll_interval <= MAX_SMS_POLL_INTERVAL:
+        raise RuntimeError(
+            f"sms.poll_interval 必须在 0 到 {MAX_SMS_POLL_INTERVAL:g} 秒之间"
+        )
+    if not 1 <= sms.poll_attempts <= MAX_SMS_POLL_ATTEMPTS:
+        raise RuntimeError(
+            f"sms.poll_attempts 必须在 1 到 {MAX_SMS_POLL_ATTEMPTS} 之间"
+        )
+    if not (
+        MIN_SMS_ACTIVATION_TIMEOUT
+        <= sms.activation_timeout
+        <= MAX_SMS_ACTIVATION_TIMEOUT
+    ):
+        raise RuntimeError(
+            "sms.activation_timeout 必须在 "
+            f"{MIN_SMS_ACTIVATION_TIMEOUT:g} 到 "
+            f"{MAX_SMS_ACTIVATION_TIMEOUT:g} 秒之间"
+        )
+    if sms.poll_interval > sms.activation_timeout:
+        raise RuntimeError("sms.poll_interval 不能大于 sms.activation_timeout")
+    if (sms.poll_attempts - 1) * sms.poll_interval < sms.activation_timeout:
+        raise RuntimeError(
+            "sms.poll_attempts 和 sms.poll_interval 必须覆盖完整的 "
+            "sms.activation_timeout；首次状态查询会立即执行"
+        )
+    if not 1 <= sms.verification_round_limit <= MAX_SMS_VERIFICATION_ROUNDS:
+        raise RuntimeError(
+            "sms.verification_round_limit 必须在 1 到 "
+            f"{MAX_SMS_VERIFICATION_ROUNDS} 之间"
+        )
+    if not 0 <= sms.number_retry_limit <= MAX_SMS_NUMBER_RETRIES:
+        raise RuntimeError(
+            "sms.number_retry_limit 必须在 0 到 "
+            f"{MAX_SMS_NUMBER_RETRIES} 之间"
+        )
 
     execution_data = _mapping(root["execution"], "execution")
     _keys(execution_data, "execution", {"dry_run", "random_seed"})

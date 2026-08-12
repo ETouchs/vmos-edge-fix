@@ -2,7 +2,7 @@ schema_version: 1
 id: bilibili.quiz
 name: B站转正答题
 description: 自动完成 B 站转正答题流程
-version: 1.8.0
+version: 1.8.5
 sdk_version: 1.0.0
 config_version: 4
 
@@ -27,6 +27,10 @@ resources:
 include:
   - bilibili/__init__.py
   - bilibili/helper
-  - bilibili/quiz
+  - bilibili/quiz/__init__.py
+  - bilibili/quiz/main.py
+  - bilibili/quiz/resource_hook.py
+  - bilibili/quiz/validate_hook.py
+  - bilibili/quiz/helper
   - common_helper
   - vmos_helper

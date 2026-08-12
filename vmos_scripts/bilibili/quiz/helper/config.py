@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,7 +147,10 @@ def _number(value: dict[str, Any], key: str, path: str) -> float:
     item = value[key]
     if isinstance(item, bool) or not isinstance(item, (int, float)):
         raise RuntimeError(f"配置项 {path}.{key} 必须是数字")
-    return float(item)
+    number = float(item)
+    if not math.isfinite(number):
+        raise RuntimeError(f"配置项 {path}.{key} 必须是有限数字")
+    return number
 
 
 def _range(value: dict[str, Any], key: str, path: str) -> tuple[float, float]:
@@ -160,6 +164,8 @@ def _range(value: dict[str, Any], key: str, path: str) -> tuple[float, float]:
         minimum, maximum = (float(part) for part in parts)
     except ValueError as exc:
         raise RuntimeError(f"配置项 {path}.{key} 包含非法数字") from exc
+    if not math.isfinite(minimum) or not math.isfinite(maximum):
+        raise RuntimeError(f"配置项 {path}.{key} 必须包含两个有限数字")
     if minimum <= 0 or maximum < minimum:
         raise RuntimeError(
             f"配置项 {path}.{key} 必须满足 0 < 最小值 <= 最大值"
@@ -320,8 +326,8 @@ def load_config(path: Path) -> QuizConfig:
         raise RuntimeError("navigation.delay 和 node_wait_timeout 不能小于 0")
     if not 0 <= ocr.min_score <= 1:
         raise RuntimeError("配置项 ocr.min_score 必须在 0 到 1 之间")
-    if ocr.option_count is not None and ocr.option_count < 2:
-        raise RuntimeError("配置项 ocr.option_count 必须至少为 2 或 null")
+    if ocr.option_count is not None and not 2 <= ocr.option_count <= 6:
+        raise RuntimeError("配置项 ocr.option_count 必须在 2 到 6 之间或为 null")
     if click.jitter <= 0:
         raise RuntimeError("配置项 click.jitter 必须大于 0")
     if click.page_transition_delay_ms < 0:

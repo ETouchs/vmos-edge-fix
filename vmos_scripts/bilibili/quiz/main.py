@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import random
 import sys
@@ -67,8 +68,8 @@ def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]
         parser.error("--device-id 不能为空")
     if not device_host:
         parser.error("--device-host 不能为空")
-    if args.request_timeout <= 0:
-        parser.error("--request-timeout 必须大于 0")
+    if not math.isfinite(args.request_timeout) or args.request_timeout <= 0:
+        parser.error("--request-timeout 必须是大于 0 的有限数字")
     return args.config.resolve(), RuntimeDevice(
         device_id=device_id,
         device_host=device_host,
@@ -124,8 +125,10 @@ def run(config: QuizConfig, runtime_device: RuntimeDevice) -> int:
         config.ocr.min_score,
     )
     try:
+        # dry-run 只能读取既有题库，不能因初始化连接创建目录、数据库或表结构。
         question_bank: QuestionBank | None = QuestionBank(
-            config.question_bank.path
+            config.question_bank.path,
+            read_only=config.execution.dry_run,
         )
     except Exception as exc:
         question_bank = None
@@ -218,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except RuntimeError as exc:
         logging.error("任务执行失败：%s", exc)
+        return 1
+    except Exception:
+        logging.exception("任务执行发生未预期异常")
         return 1
 
 

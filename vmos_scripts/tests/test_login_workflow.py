@@ -7,13 +7,20 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from bilibili.helper import BILIBILI_MAIN_ACTIVITY
-from bilibili.login.helper import ActivationLease, SmsActivation, SmsCountry, load_config
+from bilibili.login.helper import (
+    ActivationLease,
+    GrizzlySmsRequestError,
+    SmsActivation,
+    SmsCountry,
+    load_config,
+)
 from bilibili.login.helper.workflow import (
     AVATAR_LAYOUT,
     BILIBILI_FULLSCREEN_LOGIN_ACTIVITY,
+    BIRTHDAY_MARKER,
     CODE_INPUT,
     COUNTRY_CONTAINER,
     COUNTRY_CODE_TEXT,
@@ -24,11 +31,13 @@ from bilibili.login.helper.workflow import (
     LOGIN_RESULT_ACTIVITY_INTERVAL,
     PHONE_INPUT,
     PROFILE_TAB,
+    PRIVACY_MARKER,
     SMS_SUBMIT_STABILIZE_DELAY,
     SUBMIT_BUTTON,
     LoginPageSnapshot,
     LoginPageState,
     LoginWorkflow,
+    SmsCostRiskError,
     _country_name_pattern,
 )
 from common_helper import CaptchaType, ClickCaptchaResult, ClickPointResult
@@ -57,13 +66,18 @@ class DryRunDevice:
 class FakeSmsClient:
     """按预置顺序返回状态并记录激活状态更新。"""
 
-    def __init__(self, statuses: list[str]) -> None:
+    def __init__(self, statuses: list[str | Exception]) -> None:
         self.statuses = list(statuses)
         self.updated: list[int] = []
+        self.status_timeouts: list[float | None] = []
 
-    def get_status(self, activation_id: str) -> str:
+    def get_status(self, activation_id: str, timeout: float | None = None) -> str:
         del activation_id
-        return self.statuses.pop(0)
+        self.status_timeouts.append(timeout)
+        status = self.statuses.pop(0)
+        if isinstance(status, Exception):
+            raise status
+        return status
 
     def set_status(self, activation_id: str, status: int) -> str:
         del activation_id
@@ -88,6 +102,41 @@ class SmsPageDevice:
         if selector == GET_CODE:
             return [{"text": "Resend verification code (57s)"}]
         return []
+
+    def screenshot_png(self) -> bytes:
+        return b"png"
+
+
+class SmsCountdownConfirmationDevice:
+    """按顺序返回倒计时节点，并记录发送按钮是否被重复点击。"""
+
+    def __init__(
+        self,
+        node_results: list[list[dict[str, object]] | Exception],
+        *,
+        click_success: bool = True,
+    ) -> None:
+        self.node_results = list(node_results)
+        self.click_success = click_success
+        self.clicks = 0
+        self.screenshot_count = 0
+
+    def click_node(self, selector, wait_timeout=0) -> bool:
+        del wait_timeout
+        if selector == GET_CODE:
+            self.clicks += 1
+        return self.click_success
+
+    def query_nodes(self, selector, wait_timeout=0):
+        del selector, wait_timeout
+        result = self.node_results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def screenshot_png(self) -> bytes:
+        self.screenshot_count += 1
+        return b"png"
 
 
 class PhoneSubmitDevice:
@@ -382,7 +431,7 @@ class LoginWorkflowTest(unittest.TestCase):
             self.assertEqual(workflow.run(), 0)
         self.assertEqual(device.screenshot_count, 1)
 
-    def test_sms_wait_resend_uses_next_round_then_returns_code(self) -> None:
+    def test_sms_wait_resend_triggers_one_resend_then_returns_code(self) -> None:
         sms = FakeSmsClient(["STATUS_WAIT_RESEND", "STATUS_OK:246810"])
         device = SmsPageDevice()
         workflow = make_workflow(device, sms)
@@ -390,14 +439,17 @@ class LoginWorkflowTest(unittest.TestCase):
             workflow.config,
             sms=replace(
                 workflow.config.sms,
-                poll_attempts=1,
+                poll_attempts=2,
                 verification_round_limit=2,
             ),
         )
         lease = ActivationLease(sms, SmsActivation("activation-1", "66812345678"))  # type: ignore[arg-type]
-        with patch.object(workflow, "_wait"):
+        with (
+            patch.object(workflow, "_wait"),
+            patch("bilibili.login.helper.workflow.run_ocr", return_value=[]),
+        ):
             self.assertEqual(workflow._receive_sms_code(lease), "246810")
-        self.assertEqual(sms.updated, [3])
+        self.assertEqual(sms.updated, [3, 6])
         self.assertEqual(device.resend_clicks, 1)
 
     def test_sms_countdown_debug_log_contains_node_evidence(self) -> None:
@@ -407,9 +459,453 @@ class LoginWorkflowTest(unittest.TestCase):
         ) as logs:
             self.assertTrue(workflow._has_sms_countdown("测试发送后"))
         output = "\n".join(logs.output)
-        self.assertIn("测试发送后节点证据", output)
+        self.assertIn("测试发送后倒计时证据", output)
         self.assertIn('"text":"Resend verification code (57s)"', output)
         self.assertIn("matched=True", output)
+
+    def test_sms_countdown_accepts_supported_chinese_wording(self) -> None:
+        for text in ("重新发送验证码（58秒）", "重新获取验证码 57s"):
+            with self.subTest(text=text):
+                device = SmsCountdownConfirmationDevice([[{"text": text}]])
+                workflow = make_workflow(device, object())
+                self.assertTrue(workflow._has_sms_countdown("中文倒计时"))
+
+    def test_sms_send_confirms_second_read_without_clicking_again(self) -> None:
+        device = SmsCountdownConfirmationDevice(
+            [[], [], [{"text": "Resend verification code (56s)"}]]
+        )
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch(
+                "bilibili.login.helper.workflow.run_ocr",
+                side_effect=[[], []],
+            ),
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 1)
+        self.assertEqual(device.screenshot_count, 2)
+        self.assertEqual(wait.call_count, 2)
+
+    def test_existing_ocr_countdown_skips_duplicate_send(self) -> None:
+        device = SmsCountdownConfirmationDevice([[]])
+        workflow = make_workflow(device, object())
+        split_lines = [
+            SimpleNamespace(text="Resend verification", score=1.0, box=[]),
+            SimpleNamespace(text="code (58s)", score=1.0, box=[]),
+        ]
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch(
+                "bilibili.login.helper.workflow.run_ocr",
+                return_value=split_lines,
+            ),
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 0)
+        self.assertEqual(device.screenshot_count, 1)
+        wait.assert_not_called()
+
+    def test_sms_send_accepts_post_click_ocr_countdown_when_nodes_are_empty(self) -> None:
+        device = SmsCountdownConfirmationDevice([[], []])
+        workflow = make_workflow(device, object())
+        countdown_line = SimpleNamespace(
+            text="重新发送验证码（58秒）",
+            score=1.0,
+            box=[],
+        )
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch(
+                "bilibili.login.helper.workflow.run_ocr",
+                side_effect=[[], [countdown_line]],
+            ),
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 1)
+        self.assertEqual(device.screenshot_count, 2)
+        self.assertEqual(wait.call_count, 1)
+
+    def test_uncertain_click_result_still_confirms_without_second_click(self) -> None:
+        device = SmsCountdownConfirmationDevice(
+            [[], [{"text": "Resend verification code (58s)"}]],
+            click_success=False,
+        )
+        workflow = make_workflow(device, object())
+        with patch(
+            "bilibili.login.helper.workflow.run_ocr",
+            return_value=[],
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 1)
+        self.assertEqual(device.screenshot_count, 1)
+
+    def test_sms_send_fails_only_after_two_read_only_confirmations(self) -> None:
+        device = SmsCountdownConfirmationDevice([[], [], []])
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch("bilibili.login.helper.workflow.run_ocr", return_value=[]),
+            self.assertRaisesRegex(SmsCostRiskError, "避免重复发码或自动换号"),
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 1)
+        self.assertEqual(device.screenshot_count, 3)
+        self.assertEqual(wait.call_count, 2)
+
+    def test_incomplete_countdown_evidence_stops_instead_of_auto_resend(self) -> None:
+        device = SmsCountdownConfirmationDevice(
+            [[], RuntimeError("node unavailable"), []]
+        )
+        workflow = make_workflow(device, object())
+        with (
+            patch.object(workflow, "_wait"),
+            patch("bilibili.login.helper.workflow.run_ocr", return_value=[]),
+            self.assertRaisesRegex(SmsCostRiskError, "避免重复发码或自动换号"),
+        ):
+            workflow._confirm_sms_countdown()
+        self.assertEqual(device.clicks, 1)
+
+    def test_wait_resend_status_uses_only_one_resend_budget(self) -> None:
+        sms = FakeSmsClient(
+            ["STATUS_WAIT_RESEND", "STATUS_WAIT_CODE", "STATUS_OK:246810"]
+        )
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(
+                workflow.config.sms,
+                poll_attempts=3,
+                verification_round_limit=2,
+            ),
+        )
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with patch.object(workflow, "_wait"):
+            self.assertEqual(workflow._receive_sms_code(lease), "246810")
+        self.assertEqual(sms.updated, [3, 6])
+        self.assertEqual(device.resend_clicks, 1)
+
+    def test_sms_poll_attempt_limit_never_resends_without_platform_request(self) -> None:
+        sms = FakeSmsClient(
+            ["STATUS_WAIT_CODE"] * 131
+        )
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(RuntimeError, "总等待时限或轮询次数"),
+        ):
+            workflow._receive_sms_code(lease)
+        self.assertEqual(len(sms.status_timeouts), 131)
+        self.assertEqual(sms.updated, [])
+        self.assertEqual(device.resend_clicks, 0)
+
+    def test_repeated_wait_resend_status_never_clicks_twice(self) -> None:
+        sms = FakeSmsClient(
+            ["STATUS_WAIT_RESEND", "STATUS_WAIT_RESEND", "STATUS_WAIT_CODE"]
+        )
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(
+                workflow.config.sms,
+                poll_attempts=3,
+                verification_round_limit=2,
+            ),
+        )
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(RuntimeError, "总等待时限或轮询次数"),
+        ):
+            workflow._receive_sms_code(lease)
+        self.assertEqual(sms.updated, [3])
+        self.assertEqual(device.resend_clicks, 1)
+
+    def test_workflow_changes_number_only_after_confirmed_cancel(self) -> None:
+        sms = MagicMock()
+        sms.get_number.side_effect = [
+            SmsActivation("activation-1", "66812345678"),
+            SmsActivation("activation-2", "66887654321"),
+        ]
+        sms.get_status.side_effect = ["STATUS_WAIT_CODE"] * 4
+        sms.set_status.side_effect = [
+            "ACCESS_READY",
+            "ACCESS_CANCEL",
+            "ACCESS_READY",
+            "ACCESS_CANCEL",
+        ]
+        device = SmsPageDevice()
+        device.grant_permissions = MagicMock()  # type: ignore[attr-defined]
+        workflow = make_workflow(device, sms)
+        workflow.app = MagicMock()
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(
+                workflow.config.sms,
+                poll_attempts=1,
+                verification_round_limit=2,
+                number_retry_limit=1,
+            ),
+            execution=replace(workflow.config.execution, dry_run=False),
+        )
+        with (
+            patch.object(workflow, "_reach_phone_login", side_effect=[False, False]),
+            patch.object(workflow, "_submit_phone_number"),
+            patch.object(workflow, "_handle_captcha_until_sms_page"),
+            patch.object(workflow, "_confirm_sms_countdown") as initial_send,
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(RuntimeError, "号码重试次数已用尽"),
+        ):
+            workflow.run()
+
+        self.assertEqual(initial_send.call_count, 2)
+        self.assertEqual(device.resend_clicks, 0)
+        self.assertEqual(sms.get_number.call_count, 2)
+        self.assertEqual(
+            sms.set_status.call_args_list,
+            [
+                call("activation-1", 1),
+                call("activation-1", 8),
+                call("activation-2", 1),
+                call("activation-2", 8),
+            ],
+        )
+
+    def test_uncertain_send_evidence_never_triggers_automatic_number_change(self) -> None:
+        sms = MagicMock()
+        sms.get_number.return_value = SmsActivation(
+            "activation-1",
+            "66812345678",
+        )
+        device = MagicMock()
+        workflow = make_workflow(device, sms)
+        workflow.app = MagicMock()
+        workflow.config = replace(
+            workflow.config,
+            execution=replace(workflow.config.execution, dry_run=False),
+        )
+        with (
+            patch.object(workflow, "_reach_phone_login", return_value=False),
+            patch.object(workflow, "_submit_phone_number"),
+            patch.object(workflow, "_handle_captcha_until_sms_page"),
+            patch.object(
+                workflow,
+                "_confirm_sms_countdown",
+                side_effect=SmsCostRiskError("发送状态不确定"),
+            ),
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(SmsCostRiskError, "发送状态不确定"),
+        ):
+            workflow.run()
+        sms.get_number.assert_called_once()
+
+    def test_cancel_failure_stops_before_getting_another_number(self) -> None:
+        sms = MagicMock()
+        sms.get_number.return_value = SmsActivation(
+            "activation-1",
+            "66812345678",
+        )
+        sms.get_status.return_value = "STATUS_WAIT_CODE"
+        sms.set_status.side_effect = [
+            "ACCESS_READY",
+            RuntimeError("cancel response unavailable"),
+        ]
+        device = SmsPageDevice()
+        device.grant_permissions = MagicMock()  # type: ignore[attr-defined]
+        workflow = make_workflow(device, sms)
+        workflow.app = MagicMock()
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(
+                workflow.config.sms,
+                poll_attempts=1,
+                number_retry_limit=1,
+            ),
+            execution=replace(workflow.config.execution, dry_run=False),
+        )
+        with (
+            patch.object(workflow, "_reach_phone_login", return_value=False),
+            patch.object(workflow, "_submit_phone_number"),
+            patch.object(workflow, "_handle_captcha_until_sms_page"),
+            patch.object(workflow, "_confirm_sms_countdown"),
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(SmsCostRiskError, "ACCESS_CANCEL"),
+        ):
+            workflow.run()
+        sms.get_number.assert_called_once()
+        self.assertEqual(
+            sms.set_status.call_args_list,
+            [call("activation-1", 1), call("activation-1", 8)],
+        )
+
+    def test_received_code_failure_never_cancels_or_changes_number(self) -> None:
+        sms = MagicMock()
+        sms.get_number.return_value = SmsActivation(
+            "activation-1",
+            "66812345678",
+        )
+        sms.get_status.return_value = "STATUS_OK:246810"
+        sms.set_status.side_effect = ["ACCESS_READY", "ACCESS_ACTIVATION"]
+        device = MagicMock()
+        workflow = make_workflow(device, sms)
+        workflow.app = MagicMock()
+        workflow.config = replace(
+            workflow.config,
+            execution=replace(workflow.config.execution, dry_run=False),
+        )
+        with (
+            patch.object(workflow, "_reach_phone_login", return_value=False),
+            patch.object(workflow, "_submit_phone_number"),
+            patch.object(workflow, "_handle_captcha_until_sms_page"),
+            patch.object(workflow, "_confirm_sms_countdown"),
+            patch.object(workflow, "_submit_sms_code"),
+            patch.object(workflow, "_confirm_login_success", return_value=False),
+            patch.object(workflow, "_wait"),
+            self.assertRaisesRegex(SmsCostRiskError, "禁止自动换号"),
+        ):
+            workflow.run()
+        sms.get_number.assert_called_once()
+        self.assertEqual(
+            sms.set_status.call_args_list,
+            [call("activation-1", 1), call("activation-1", 6)],
+        )
+
+    def test_sms_status_log_redacts_embedded_code(self) -> None:
+        sms = FakeSmsClient(["STATUS_WAIT_RETRY:123456"])
+        workflow = make_workflow(SmsPageDevice(), sms)
+        workflow.config = replace(
+            workflow.config,
+            sms=replace(workflow.config.sms, poll_attempts=1),
+        )
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch.object(workflow, "_wait"),
+            self.assertLogs("bilibili.login.helper.workflow", level="DEBUG") as logs,
+            self.assertRaisesRegex(SmsCostRiskError, "可能已经计费"),
+        ):
+            workflow._receive_sms_code(lease)
+        output = "\n".join(logs.output)
+        self.assertIn("STATUS_WAIT_RETRY:<redacted>", output)
+        self.assertNotIn("123456", output)
+
+    def test_charge_evidence_followed_by_terminal_status_error_never_allows_switch(
+        self,
+    ) -> None:
+        cases = (
+            RuntimeError("malformed status response"),
+            "STATUS_CANCEL",
+            "UNEXPECTED_STATUS",
+        )
+        for terminal_status in cases:
+            with self.subTest(terminal_status=terminal_status):
+                sms = FakeSmsClient(
+                    ["STATUS_WAIT_RETRY:123456", terminal_status]
+                )
+                workflow = make_workflow(SmsPageDevice(), sms)
+                workflow.config = replace(
+                    workflow.config,
+                    sms=replace(workflow.config.sms, poll_attempts=2),
+                )
+                lease = ActivationLease(
+                    sms,
+                    SmsActivation("activation-1", "66812345678"),
+                )  # type: ignore[arg-type]
+                with (
+                    patch.object(workflow, "_wait"),
+                    self.assertRaisesRegex(SmsCostRiskError, "禁止.*自动换号"),
+                ):
+                    workflow._receive_sms_code(lease)
+                self.assertEqual(sms.updated, [])
+
+    def test_invalid_status_ok_code_finishes_and_forbids_number_change(self) -> None:
+        sms = FakeSmsClient(["STATUS_OK:not-a-bilibili-code"])
+        workflow = make_workflow(SmsPageDevice(), sms)
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with self.assertRaisesRegex(SmsCostRiskError, "禁止自动换号"):
+            workflow._receive_sms_code(lease)
+        self.assertTrue(lease.closed)
+        self.assertEqual(sms.updated, [6])
+
+    def test_sms_activation_hard_timeout_never_starts_a_new_round(self) -> None:
+        sms = FakeSmsClient(["STATUS_OK:246810"])
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch(
+                "bilibili.login.helper.workflow.time.monotonic",
+                side_effect=[0.0, 131.0, 131.0],
+            ),
+            self.assertRaisesRegex(RuntimeError, "总等待时限或轮询次数"),
+        ):
+            workflow._receive_sms_code(lease)
+        self.assertEqual(sms.status_timeouts, [])
+        self.assertEqual(sms.updated, [])
+        self.assertEqual(device.resend_clicks, 0)
+
+    def test_status_request_timeout_at_deadline_never_resends(self) -> None:
+        sms = FakeSmsClient([GrizzlySmsRequestError("request timed out")])
+        device = SmsPageDevice()
+        workflow = make_workflow(device, sms)
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch.object(workflow, "_wait"),
+            patch(
+                "bilibili.login.helper.workflow.time.monotonic",
+                side_effect=[0.0, 0.0, 131.0, 131.0],
+            ),
+            self.assertRaisesRegex(RuntimeError, "总等待时限或轮询次数"),
+        ):
+            workflow._receive_sms_code(lease)
+        self.assertEqual(len(sms.status_timeouts), 1)
+        self.assertEqual(sms.updated, [])
+        self.assertEqual(device.resend_clicks, 0)
+
+    def test_transient_status_request_error_keeps_current_round(self) -> None:
+        sms = FakeSmsClient(
+            [GrizzlySmsRequestError("temporary network error"), "STATUS_OK:246810"]
+        )
+        workflow = make_workflow(SmsPageDevice(), sms)
+        lease = ActivationLease(
+            sms,
+            SmsActivation("activation-1", "66812345678"),
+        )  # type: ignore[arg-type]
+        with (
+            patch.object(workflow, "_wait") as wait,
+            patch(
+                "bilibili.login.helper.workflow.time.monotonic",
+                side_effect=[0.0, 0.0, 1.0, 2.0],
+            ),
+        ):
+            self.assertEqual(workflow._receive_sms_code(lease), "246810")
+        self.assertEqual(sms.updated, [6])
+        self.assertEqual(len(sms.status_timeouts), 2)
+        wait.assert_called_once()
 
     def test_phone_submit_uses_calling_code_from_current_page(self) -> None:
         device = PhoneSubmitDevice()
@@ -536,13 +1032,13 @@ class LoginWorkflowTest(unittest.TestCase):
         self.assertEqual(device.profile_clicks, 1)
         self.assertEqual(device.login_container_queries, 0)
 
-    def test_login_result_other_activity_after_profile_is_success(self) -> None:
+    def test_login_result_other_activity_after_profile_is_unknown(self) -> None:
         device = LoginResultDevice(
             [BILIBILI_MAIN_ACTIVITY, "tv.danmaku.bili.VideoDetailsActivity"]
         )
         workflow = make_workflow(device, object())
         with patch.object(workflow, "_wait"):
-            self.assertTrue(workflow._confirm_login_success())
+            self.assertFalse(workflow._confirm_login_success())
 
         self.assertEqual(device.profile_clicks, 1)
         self.assertEqual(device.login_container_queries, 0)
@@ -712,6 +1208,21 @@ class LoginWorkflowTest(unittest.TestCase):
         cases = (
             ((COUNTRY_CONTAINER, AVATAR_LAYOUT), LoginPageState.PHONE_LOGIN),
             ((AVATAR_LAYOUT,), LoginPageState.LOGIN_ENTRY),
+        )
+        for present, expected in cases:
+            with self.subTest(expected=expected):
+                workflow = make_workflow(StateMachineDevice(present), object())
+                with patch("bilibili.login.helper.workflow.run_ocr", return_value=[]):
+                    snapshot = workflow._classify_page(False)
+                self.assertEqual(snapshot.state, expected)
+
+    def test_page_classifier_prioritizes_birthday_over_welcome_privacy_marker(self) -> None:
+        cases = (
+            (
+                (PRIVACY_MARKER, BIRTHDAY_MARKER),
+                LoginPageState.BIRTHDAY_PROMPT,
+            ),
+            ((PRIVACY_MARKER,), LoginPageState.PRIVACY_PROMPT),
         )
         for present, expected in cases:
             with self.subTest(expected=expected):

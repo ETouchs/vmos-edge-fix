@@ -21,13 +21,13 @@ answerIndex 必须引用真实选项；confidence 为 0 到 1；reason 不超过
 NICKNAME_SYSTEM_PROMPT = """\
 你是一个影视推广账号昵称生成器。
 用户是一名影视剧推广工作者，请生成一个贴合影视、追剧、光影或推荐主题的昵称。
-昵称必须是自然、易记的中英文数字组合，其中中文部分必须为 3 到 5 个汉字，英文部分
-必须为 3 到 5 个英文字母，且至少包含 1 个阿拉伯数字。
+昵称必须是自然、易记的中英文数字组合，其中中文部分必须为 3 个汉字，英文部分
+必须为 3 个英文字母，并以用户指定的 6 位数字结尾。
 只允许中文汉字、英文字母和数字；不含空格、标点、引号、平台名或“官方”字样。
-用户消息会提供仅用于打散重复结果的创意标识。每次必须基于该标识更换意象和选词，
-但昵称中不得出现或直接改写该标识，也不要复用示例昵称。
+用户消息会提供用于打散重复结果的创意标识和本次唯一数字尾缀。每次必须基于创意标识
+更换意象和选词，创意标识不得出现在昵称中；昵称必须以数字尾缀原样结尾，也不要复用示例昵称。
 只输出合法 JSON 对象，且只能包含 nickname。
-格式示例：{"nickname":"光影剧场Lens1"}
+格式示例：{"nickname":"光影剧Box123456"}
 """
 NICKNAME_JUDGE_SYSTEM_PROMPT = """\
 你负责判断昵称提交后的 OCR 文本是否表示提交失败。
@@ -42,18 +42,8 @@ isError 必须是布尔值；reason 和 suggestion 必须是字符串。
 NICKNAME_ALLOWED_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 
 
-def parse_generated_nickname(content: str) -> str:
-    """解析并校验昵称模型的单字段 JSON 响应。"""
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"昵称生成模型未返回合法 JSON：{content}") from exc
-    if not isinstance(result, dict) or set(result) != {"nickname"}:
-        raise RuntimeError("昵称生成模型必须只返回 nickname 字段")
-    nickname = result["nickname"]
-    if not isinstance(nickname, str):
-        raise RuntimeError(f"昵称必须是字符串：{nickname!r}")
-    nickname = nickname.strip()
+def _validate_generated_nickname(nickname: str) -> str:
+    """严格校验单个昵称的字符集合和中英文数字数量。"""
     chinese_count = sum("\u4e00" <= char <= "\u9fff" for char in nickname)
     english_count = sum(
         "A" <= char <= "Z" or "a" <= char <= "z" for char in nickname
@@ -71,6 +61,38 @@ def parse_generated_nickname(content: str) -> str:
             f"{nickname!r}"
         )
     return nickname
+
+
+def parse_generated_nickname(
+    content: str,
+    unique_suffix: str | None = None,
+) -> str:
+    """解析并校验昵称响应，可用受控数字尾缀保证不同请求不会总是同名。"""
+    try:
+        result = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"昵称生成模型未返回合法 JSON：{content}") from exc
+    if not isinstance(result, dict) or set(result) != {"nickname"}:
+        raise RuntimeError("昵称生成模型必须只返回 nickname 字段")
+    nickname = result["nickname"]
+    if not isinstance(nickname, str):
+        raise RuntimeError(f"昵称必须是字符串：{nickname!r}")
+    nickname = _validate_generated_nickname(nickname.strip())
+    if unique_suffix is not None:
+        if re.fullmatch(r"[1-9][0-9]{5}", unique_suffix) is None:
+            raise RuntimeError(f"昵称唯一数字尾缀非法：{unique_suffix!r}")
+        # 部分模型会忽略随机标识并持续返回同一高概率昵称。本地各保留前三个
+        # 中英文字符并拼入随机尾缀，使最终长度固定为 12，避免唯一性兜底反而超长。
+        chinese = "".join(
+            char for char in nickname if "\u4e00" <= char <= "\u9fff"
+        )[:3]
+        english = "".join(
+            char
+            for char in nickname
+            if "A" <= char <= "Z" or "a" <= char <= "z"
+        )[:3]
+        nickname = f"{chinese}{english}{unique_suffix}"
+    return _validate_generated_nickname(nickname)
 
 
 @dataclass(frozen=True)
@@ -217,26 +239,29 @@ class QuizAnswerModel:
         return answer
 
     def generate_nickname(self, feedback: str = "") -> str:
-        """生成昵称；失败重试时把模型判断建议作为新的生成约束。"""
+        """生成带随机数字尾缀的昵称，并把失败建议作为下一次生成约束。"""
         # 不同设备任务原先发送完全相同的请求，temperature 只能增加随机性，不能
         # 防止模型高概率答案或服务端缓存导致重名。每次使用系统安全随机标识打散请求；
         # 标识只作为创意扰动，不允许出现在最终昵称中。
         creative_token = secrets.token_hex(8)
+        unique_suffix = str(100000 + int(creative_token, 16) % 900000)
         feedback_prompt = (
             f"上一次提交失败，模型建议：{feedback.strip()}。请严格根据该建议更换昵称。"
             if feedback.strip()
             else ""
         )
         user_prompt = (
-            "我是一个影视剧推广工作者，请生成一个中文 3～5 字、英文 3～5 字且至少包含 1 个数字的"
+            "我是一个影视剧推广工作者，请生成一个中文 3 字、英文 3 字并以指定 6 位数字结尾的"
             "中英文数字组合昵称，只返回一个。"
             f"{feedback_prompt}"
             f"本次创意标识：{creative_token}。该标识仅用于改变本次选词，不得出现在昵称中。"
+            f"本次唯一数字尾缀：{unique_suffix}。昵称必须以该尾缀原样结尾，不能使用其他数字。"
         )
         LOGGER.info(
-            "请求昵称生成模型：model=%s creative_token=%s",
+            "请求昵称生成模型：model=%s creative_token=%s unique_suffix=%s",
             self.model,
             creative_token,
+            unique_suffix,
         )
         LOGGER.debug(
             "昵称生成模型提示词：system=%s user=%s",
@@ -260,7 +285,7 @@ class QuizAnswerModel:
         if not content:
             raise RuntimeError("昵称生成模型返回内容为空")
         LOGGER.debug("昵称生成模型原始响应：%s", content)
-        nickname = parse_generated_nickname(content)
+        nickname = parse_generated_nickname(content, unique_suffix)
         LOGGER.info("昵称生成模型响应校验通过：nickname=%s", nickname)
         return nickname
 

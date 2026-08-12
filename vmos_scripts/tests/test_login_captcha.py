@@ -21,6 +21,7 @@ from bilibili.login.helper import (
     parse_national_phone_number,
 )
 from bilibili.login.helper.runtime import RUNTIME_PARAMETERS_ENV
+from bilibili.login.main import parse_arguments as parse_login_arguments
 from vmos_helper import ControlApiClient
 from vmos_helper.control_api import SCREENSHOT_STORAGE_ENV
 
@@ -37,8 +38,50 @@ class LoginCaptchaTest(unittest.TestCase):
         self.assertGreater(config.captcha.min_confidence, 0)
         self.assertGreater(config.captcha.swipe_duration_ms, 0)
         self.assertEqual(config.navigation.birthday_year_range, (1989, 1998))
+        self.assertEqual(config.sms.max_price, 1)
+        self.assertEqual(config.sms.poll_interval, 1)
+        self.assertEqual(config.sms.poll_attempts, 131)
+        self.assertEqual(config.sms.activation_timeout, 130)
         self.assertEqual(config.sms.verification_round_limit, 2)
         self.assertEqual(config.sms.number_retry_limit, 1)
+
+    def test_config_rejects_nonfinite_waits_and_unbounded_retry_counts(self) -> None:
+        template = (ROOT / "bilibili/login/config.template.yaml").read_text(
+            encoding="utf-8"
+        )
+        cases = (
+            ("activation_timeout: 130", "activation_timeout: .inf"),
+            ("poll_attempts: 131", "poll_attempts: 601"),
+            ("poll_attempts: 131", "poll_attempts: 120"),
+            ("activation_timeout: 130", "activation_timeout: 119"),
+            ("verification_round_limit: 2", "verification_round_limit: 3"),
+            ("number_retry_limit: 1", "number_retry_limit: 4"),
+            ("max_attempts: 5", "max_attempts: 21"),
+            ("country_scroll_limit: 200", "country_scroll_limit: 501"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.yaml"
+            for original, replacement in cases:
+                with self.subTest(replacement=replacement):
+                    path.write_text(
+                        template.replace(original, replacement),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(RuntimeError):
+                        load_config(path)
+
+    def test_login_runtime_timeout_rejects_nan(self) -> None:
+        with self.assertRaises(SystemExit):
+            parse_login_arguments(
+                [
+                    "--device-id",
+                    "DEVICE-A",
+                    "--device-host",
+                    "192.0.2.10",
+                    "--request-timeout",
+                    "nan",
+                ]
+            )
 
     def test_synthetic_slider_captcha_locates_offset_and_controls(self) -> None:
         try:
@@ -341,7 +384,7 @@ class GrizzlySmsClientTest(unittest.TestCase):
             thailand = next(country for country in result if country.code == "52")
             self.assertEqual(thailand.name, "泰国")
             self.assertIn("Thailand", thailand.aliases)
-            activation = self.client.get_number("52")
+            activation = self.client.get_number("52", 1)
             self.assertEqual(activation.activation_id, "12345")
             self.assertEqual(activation.phone_number, "66812345678")
             self.assertEqual(self.client.get_status("12345"), "STATUS_OK:987654")
@@ -359,6 +402,58 @@ class GrizzlySmsClientTest(unittest.TestCase):
             )
         self.assertIs(urlopen.call_args.kwargs["context"], self.client.ssl_context)
         self.assertEqual(urlopen.call_args.kwargs["timeout"], 5)
+
+    def test_status_request_can_shorten_timeout_to_round_time_remaining(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b"STATUS_WAIT_CODE"
+        with patch(
+            "bilibili.login.helper.sms.urllib.request.urlopen",
+            return_value=response,
+        ) as urlopen:
+            self.assertEqual(
+                self.client.get_status("activation-1", timeout=2.5),
+                "STATUS_WAIT_CODE",
+            )
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 2.5)
+
+    def test_get_number_sends_atomic_server_price_limit(self) -> None:
+        with patch.object(
+            self.client,
+            "_request",
+            return_value="ACCESS_NUMBER:12345:66812345678",
+        ) as request:
+            self.client.get_number("52", 1.25)
+        request.assert_called_once_with(
+            "getNumber",
+            service="zs",
+            country="52",
+            maxPrice="1.25",
+        )
+
+    def test_set_status_requires_response_for_the_requested_transition(self) -> None:
+        cases = (
+            (1, "ACCESS_READY"),
+            (3, "ACCESS_RETRY_GET"),
+            (6, "ACCESS_ACTIVATION"),
+            (8, "ACCESS_CANCEL"),
+        )
+        for status, response in cases:
+            with self.subTest(status=status):
+                with patch.object(self.client, "_request", return_value=response):
+                    self.assertEqual(
+                        self.client.set_status("activation-1", status),
+                        response,
+                    )
+        with (
+            patch.object(self.client, "_request", return_value="ACCESS_READY"),
+            self.assertRaisesRegex(RuntimeError, "expected=ACCESS_CANCEL"),
+        ):
+            self.client.set_status("activation-1", 8)
+        with (
+            patch.object(self.client, "_request", return_value="access_cancel"),
+            self.assertRaisesRegex(RuntimeError, "expected=ACCESS_CANCEL"),
+        ):
+            self.client.set_status("activation-1", 8)
 
     def test_activation_lease_finishes_or_cancels_exactly_once(self) -> None:
         activation = SmsActivation("12345", "66812345678")
@@ -383,6 +478,20 @@ class GrizzlySmsClientTest(unittest.TestCase):
         output = "\n".join(logs.output)
         self.assertIn("action=cancel", output)
         self.assertIn("RuntimeError: workflow failed", output)
+
+    def test_finish_request_failure_never_falls_back_to_cancel(self) -> None:
+        activation = SmsActivation("12345", "66812345678")
+        lease = ActivationLease(self.client, activation)
+        with patch.object(
+            self.client,
+            "set_status",
+            side_effect=RuntimeError("finish response unavailable"),
+        ) as status:
+            with self.assertRaisesRegex(RuntimeError, "response unavailable"):
+                lease.finish()
+            self.assertTrue(lease.closed)
+            lease.cancel("must not reverse finish")
+        status.assert_called_once_with("12345", 6)
 
 
 if __name__ == "__main__":

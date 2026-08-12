@@ -329,7 +329,7 @@ def validate_local_image(
 
     elif kind == "nickname_dialog":
         dialog = detect_nickname_dialog(lines)
-        if dialog is None or dialog.input_line is None:
+        if dialog is None:
             raise RuntimeError("昵称弹窗缺少输入框或确定按钮")
         answer_model = QuizAnswerModel(
             config.answer_model.api_key or fallback_key,
@@ -339,7 +339,7 @@ def validate_local_image(
         )
         nickname = answer_model.generate_nickname()
         for target, label, color, action in (
-            (dialog.input_line, "nickname input", "#ffd60a", "focus_input"),
+            (dialog.input_anchor, "nickname input", "#ffd60a", "focus_input"),
             (dialog.confirm_line, "nickname confirm", "#00d26a", "confirm"),
         ):
             bbox = (target.left, target.top, target.right, target.bottom)

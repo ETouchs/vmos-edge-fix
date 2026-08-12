@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import random
 import signal
@@ -68,8 +69,8 @@ def parse_arguments(argv: list[str] | None = None) -> tuple[Path, RuntimeDevice]
         parser.error("--device-id 不能为空")
     if not device_host:
         parser.error("--device-host 不能为空")
-    if args.request_timeout <= 0:
-        parser.error("--request-timeout 必须大于 0")
+    if not math.isfinite(args.request_timeout) or args.request_timeout <= 0:
+        parser.error("--request-timeout 必须是大于 0 的有限数字")
     return args.config.resolve(), RuntimeDevice(
         device_id=device_id,
         device_host=device_host,
@@ -129,7 +130,8 @@ def run(config: LoginConfig, runtime_device: RuntimeDevice) -> int:
     device = ControlApiClient(device_base_url, runtime_device.request_timeout)
     logging.info(
         "启动 BI 站接码登录：device_base_url=%s country=%s country_code=%s "
-        "service=zs dry_run=%s number_total=%d sms_rounds=%d poll_attempts=%d",
+        "service=zs dry_run=%s number_total=%d sms_rounds=%d poll_attempts=%d "
+        "activation_timeout=%.1fs max_price=%.4f",
         device_base_url,
         country.name,
         country.code,
@@ -137,6 +139,8 @@ def run(config: LoginConfig, runtime_device: RuntimeDevice) -> int:
         config.sms.number_retry_limit + 1,
         config.sms.verification_round_limit,
         config.sms.poll_attempts,
+        config.sms.activation_timeout,
+        config.sms.max_price,
     )
     workflow = LoginWorkflow(
         BilibiliApp(device),

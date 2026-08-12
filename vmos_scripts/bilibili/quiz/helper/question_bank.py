@@ -78,14 +78,33 @@ def build_question_identity(
 class QuestionBank:
     """支持多进程共享、答案确认和答错纠正的 SQLite 题库。"""
 
-    def __init__(self, path: Path, timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        timeout: float = 5.0,
+        read_only: bool = False,
+    ) -> None:
+        """打开共享题库；只读模式禁止创建文件和执行任何状态写入。"""
         self.path = path.expanduser().resolve()
         self.timeout = timeout
+        self.read_only = read_only
+        if self.read_only:
+            if not self.path.is_file():
+                raise RuntimeError(f"只读题库文件不存在：{self.path}")
+            LOGGER.info("以只读模式打开共享题库：path=%s", self.path)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=self.timeout)
+        if self.read_only:
+            connection = sqlite3.connect(
+                self.path.as_uri() + "?mode=ro",
+                uri=True,
+                timeout=self.timeout,
+            )
+        else:
+            connection = sqlite3.connect(self.path, timeout=self.timeout)
         connection.row_factory = sqlite3.Row
         connection.execute(f"PRAGMA busy_timeout={round(self.timeout * 1000)}")
         return connection
@@ -133,6 +152,8 @@ class QuestionBank:
         记录当前题目变体，让后续模型答案可以重新写回题库。答错反馈场景由工作流
         绕过此方法，避免把正常的错误选项重试误判成 OCR 变体。
         """
+        # 防御性地覆盖调用参数，确保只读实例即使被误用也不会进入失效写回。
+        update_mismatch = update_mismatch and not self.read_only
         exact_unmapped: sqlite3.Row | None = None
         with self._connect() as connection:
             row = connection.execute(
@@ -369,6 +390,8 @@ class QuestionBank:
         source: str,
     ) -> None:
         """点击成功后把答案写为 provisional，等待页面跳转确认。"""
+        if self.read_only:
+            raise RuntimeError("只读题库禁止暂存答案")
         answer_raw = identity.options_raw[answer_index]
         answer_normalized = identity.options_normalized[answer_index]
         now = datetime.now(timezone.utc).isoformat()
@@ -434,6 +457,8 @@ class QuestionBank:
 
     def confirm(self, key: str, answer_normalized: str) -> bool:
         """页面跳转后确认指定 provisional 答案，返回是否更新成功。"""
+        if self.read_only:
+            raise RuntimeError("只读题库禁止确认答案")
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as connection:
             cursor = connection.execute(
@@ -451,6 +476,8 @@ class QuestionBank:
 
     def mark_wrong(self, key: str, answer_normalized: str) -> None:
         """记录错误答案，并清除指向该答案的当前缓存。"""
+        if self.read_only:
+            raise RuntimeError("只读题库禁止更新错误答案")
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as connection:
             row = connection.execute(

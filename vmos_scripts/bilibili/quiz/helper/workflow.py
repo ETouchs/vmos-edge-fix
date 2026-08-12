@@ -55,6 +55,11 @@ from vmos_helper import ControlApiClient
 
 
 LOGGER = logging.getLogger(__name__)
+QUIZ_ENTRY = {"resource_id": "tv.danmaku.bili:id/answer_entry"}
+MAX_LOW_CONFIDENCE_ATTEMPTS = 5
+MAX_ANSWER_MODEL_FAILURES = 5
+MAX_NICKNAME_GENERATION_FAILURES = 5
+MAX_NICKNAME_CONFIRM_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -98,10 +103,42 @@ class QuizWorkflow:
         self.nickname_feedback = ""
         self.nickname_attempts = 0
         self.nickname_entered = False
+        self.nickname_input_attempted = False
         self.nickname_confirm_clicked = False
+        self.nickname_confirm_attempt_count = 0
+        self.low_confidence_question_key: str | None = None
+        self.low_confidence_attempt_count = 0
+        self.answer_model_failure_question_key: str | None = None
+        self.answer_model_failure_count = 0
+        self.nickname_generation_failure_count = 0
 
     def navigate_to_quiz(self) -> None:
         """按包名恢复 B 站，并通过 OCR 判断是否需要重新导航。"""
+        if self.config.execution.dry_run:
+            # 启动 Activity 和导航点击都属于设备副作用。dry-run 要求用户先手动停留
+            # 在答题流程，只读取当前截图验证状态，不能为了方便识别而改变设备页面。
+            LOGGER.warning(
+                "dry-run 已跳过 App 启动和全部导航动作，开始只读检查当前页面"
+            )
+            try:
+                image = self.device.screenshot_png()
+                lines = run_ocr(
+                    image,
+                    self.config.ocr.min_score,
+                    self.ocr_engine,
+                )
+            except Exception as exc:
+                raise RuntimeError(f"dry-run 当前页面识别失败：{exc}") from exc
+            marker = detect_quiz_page(lines)
+            if marker is None:
+                raise RuntimeError(
+                    "dry-run 当前页面未命中答题流程；请手动进入答题页后重试"
+                )
+            LOGGER.info(
+                "dry-run 当前页面已命中答题流程，只读导航检查通过：marker=%s",
+                marker,
+            )
+            return
         self.app.start()
         time.sleep(self.config.navigation.delay)
         LOGGER.info("B 站启动完成，开始通过 RapidOCR 判断当前页面")
@@ -173,10 +210,6 @@ class QuizWorkflow:
                 raise RuntimeError(
                     "中文个人页面未识别到“挑战转正答题”，为避免盲点已停止导航"
                 )
-            self.app.click_text(
-                "挑战转正答题",
-                self.config.navigation.node_wait_timeout,
-            )
         else:
             if not any(
                 line.text.casefold().startswith("take the certification q")
@@ -185,10 +218,21 @@ class QuizWorkflow:
                 raise RuntimeError(
                     "英文个人页面未识别到认证答题入口，为避免盲点已停止导航"
                 )
-            self.app.click_text_pattern(
-                r"Take\s+the\s+Certification\s+Q.*",
-                self.config.navigation.node_wait_timeout,
+        # 入口文字是不可点击的 TextView；真正承接点击的是跨语言稳定的父容器。
+        # OCR 仍作为当轮页面和入口证据，避免仅凭资源 ID 跨页面盲点。
+        if not self.device.click_node(
+            QUIZ_ENTRY,
+            self.config.navigation.node_wait_timeout,
+        ):
+            raise RuntimeError(
+                "已通过 OCR 确认认证答题入口，但入口父容器点击失败："
+                f"language={language} resource_id={QUIZ_ENTRY['resource_id']}"
             )
+        LOGGER.info(
+            "认证答题入口父容器点击成功：language=%s resource_id=%s",
+            language,
+            QUIZ_ENTRY["resource_id"],
+        )
         time.sleep(self.config.navigation.delay)
 
     def run(self) -> int:
@@ -425,21 +469,58 @@ class QuizWorkflow:
                 try:
                     answer = self.answer_model.choose(payload)
                 except RuntimeError as exc:
-                    LOGGER.warning("答题模型决策失败：%s", exc)
+                    if self.answer_model_failure_question_key != identity.key:
+                        self.answer_model_failure_question_key = identity.key
+                        self.answer_model_failure_count = 0
+                    self.answer_model_failure_count += 1
+                    LOGGER.warning(
+                        "答题模型决策失败：attempt=%d/%d error=%s",
+                        self.answer_model_failure_count,
+                        MAX_ANSWER_MODEL_FAILURES,
+                        exc,
+                    )
                     if self.config.execution.once:
                         return self._finish(1, "once 答题模型失败")
+                    if self.answer_model_failure_count >= MAX_ANSWER_MODEL_FAILURES:
+                        LOGGER.error(
+                            "同一题连续五次答题模型调用或协议校验失败，退出任务，"
+                            "用户需检查模型服务：question=%s",
+                            identity.question_raw,
+                        )
+                        return self._finish(1, "答题模型连续五次失败")
                     self._wait_retry("答题模型失败")
                     return None
+                self.answer_model_failure_question_key = None
+                self.answer_model_failure_count = 0
                 if answer.confidence < self.config.answer_model.min_confidence:
+                    if self.low_confidence_question_key != identity.key:
+                        self.low_confidence_question_key = identity.key
+                        self.low_confidence_attempt_count = 0
+                    self.low_confidence_attempt_count += 1
                     LOGGER.warning(
-                        "答题模型置信度不足：confidence=%.3f threshold=%.3f",
+                        "答题模型置信度不足：confidence=%.3f threshold=%.3f "
+                        "attempt=%d/%d",
                         answer.confidence,
                         self.config.answer_model.min_confidence,
+                        self.low_confidence_attempt_count,
+                        MAX_LOW_CONFIDENCE_ATTEMPTS,
                     )
                     if self.config.execution.once:
                         return self._finish(1, "once 答题模型置信度不足")
+                    if (
+                        self.low_confidence_attempt_count
+                        >= MAX_LOW_CONFIDENCE_ATTEMPTS
+                    ):
+                        LOGGER.error(
+                            "同一题连续五次答题模型置信度不足，退出任务，"
+                            "用户需手动处理：question=%s",
+                            identity.question_raw,
+                        )
+                        return self._finish(1, "答题模型连续五次置信度不足")
                     self._wait_retry("答题模型置信度不足")
                     return None
+                self.low_confidence_question_key = None
+                self.low_confidence_attempt_count = 0
                 selected_index = answer.answer_index
                 decision_source = "answer_model"
                 confidence = answer.confidence
@@ -580,7 +661,11 @@ class QuizWorkflow:
 
         try:
             solution = self.captcha_solver.solve(image, CaptchaType.CLICK)
-            assert isinstance(solution, ClickCaptchaResult)
+            if not isinstance(solution, ClickCaptchaResult):
+                raise RuntimeError(
+                    "统一验证码服务未返回 ClickCaptchaResult："
+                    f"actual={type(solution).__name__}"
+                )
             layout = solution.layout
         except RuntimeError as exc:
             self.captcha_attempt_count += 1
@@ -773,7 +858,11 @@ class QuizWorkflow:
             if kind != "captcha":
                 raise RuntimeError(f"最新页面类型不是验证码：type={kind}")
             solution = self.captcha_solver.solve(image, CaptchaType.CLICK)
-            assert isinstance(solution, ClickCaptchaResult)
+            if not isinstance(solution, ClickCaptchaResult):
+                raise RuntimeError(
+                    "统一验证码服务未返回 ClickCaptchaResult："
+                    f"actual={type(solution).__name__}"
+                )
             layout = solution.layout
         except RuntimeError:
             raise
@@ -903,11 +992,33 @@ class QuizWorkflow:
         if dialog is None:
             return self._handle_unknown()
         if self.nickname_confirm_clicked:
-            LOGGER.info("昵称确定已点击但弹窗仍存在，跳过重复输入和重复确认")
-            if self.config.execution.once:
-                return self._finish(0, "once 昵称确认后弹窗仍存在")
-            self._wait_retry("昵称确认后弹窗仍存在")
-            return None
+            nickname_visible = bool(
+                self.generated_nickname is not None
+                and self._nickname_text_visible(self.generated_nickname, lines)
+            )
+            # 之前只能确认点击接口成功；再次识别到弹窗证明业务状态没有变化，
+            # 因此恢复为待确认状态，并把之前的点击计为第一次尝试。
+            self.nickname_confirm_clicked = False
+            self.nickname_entered = nickname_visible
+            self.nickname_input_attempted = True
+            self.nickname_confirm_attempt_count = max(
+                1,
+                self.nickname_confirm_attempt_count,
+            )
+            if nickname_visible:
+                LOGGER.warning(
+                    "昵称确定曾判定为已点击，但弹窗和已输入昵称仍存在；"
+                    "恢复待确认状态并进行第%d/%d次确定点击",
+                    self.nickname_confirm_attempt_count + 1,
+                    MAX_NICKNAME_CONFIRM_ATTEMPTS,
+                )
+            else:
+                LOGGER.warning(
+                    "昵称确定曾判定为已点击但弹窗仍存在，当前未识别到完整昵称；"
+                    "将先覆盖输入框再进行第%d/%d次确定点击",
+                    self.nickname_confirm_attempt_count + 1,
+                    MAX_NICKNAME_CONFIRM_ATTEMPTS,
+                )
         if (
             self.nickname_entered
             and self.generated_nickname is not None
@@ -933,11 +1044,41 @@ class QuizWorkflow:
                     self.nickname_feedback
                 )
             except RuntimeError as exc:
-                LOGGER.warning("昵称生成失败，本轮不输入：%s", exc)
+                self.nickname_generation_failure_count += 1
+                LOGGER.warning(
+                    "昵称生成失败，本轮不输入：attempt=%d/%d error=%s",
+                    self.nickname_generation_failure_count,
+                    MAX_NICKNAME_GENERATION_FAILURES,
+                    exc,
+                )
                 if self.config.execution.once:
                     return self._finish(1, "once 昵称生成失败")
+                if (
+                    self.nickname_generation_failure_count
+                    >= MAX_NICKNAME_GENERATION_FAILURES
+                ):
+                    LOGGER.error(
+                        "昵称连续五次生成失败，退出任务，用户需检查模型服务"
+                    )
+                    return self._finish(1, "昵称连续五次生成失败")
                 self._wait_retry("昵称生成失败")
                 return None
+            self.nickname_generation_failure_count = 0
+
+        if (
+            not self.nickname_entered
+            and self._nickname_text_visible(self.generated_nickname, lines)
+        ):
+            # 输入后的首张截图可能因键盘动画或 OCR 波动暂时漏掉昵称，状态会被重置。
+            # 下一轮若已从输入框识别到本次生成值，应恢复状态并直接确认；再次调用
+            # /input/text 会在现有文本后追加同一昵称，造成超长。
+            self.nickname_entered = True
+            self.nickname_input_attempted = True
+            LOGGER.info(
+                "最新截图已识别到本次生成昵称，恢复已输入状态并跳过重复输入："
+                "nickname=%s",
+                self.generated_nickname,
+            )
 
         if not self.nickname_entered:
             input_line = dialog.input_anchor
@@ -972,7 +1113,12 @@ class QuizWorkflow:
                     "昵称输入框点击成功，等待输入焦点",
                     self.answered_count,
                 )
-                if self.nickname_attempts:
+                should_replace = (
+                    self.nickname_input_attempted
+                    or dialog.input_text_line is not None
+                )
+                self.nickname_input_attempted = True
+                if should_replace:
                     self.device.replace_text(self.generated_nickname)
                 else:
                     self.device.input_text(self.generated_nickname)
@@ -1020,6 +1166,14 @@ class QuizWorkflow:
             dialog = refreshed_dialog
             width, height = refreshed_width, refreshed_height
 
+        if self.nickname_confirm_attempt_count >= MAX_NICKNAME_CONFIRM_ATTEMPTS:
+            LOGGER.error(
+                "昵称确定已连续尝试两次且弹窗仍存在，退出任务，用户需手动处理："
+                "nickname=%s",
+                self.generated_nickname,
+            )
+            return self._finish(1, "昵称确定连续两次未生效")
+
         confirm_x, confirm_y = random_ocr_click_point(
             dialog.confirm_line,
             self.config.click.jitter,
@@ -1044,9 +1198,21 @@ class QuizWorkflow:
                 return self._finish(0, "once dry-run 昵称确认计划完成")
             self._wait_retry("dry-run 已跳过昵称确认")
             return None
+        self.nickname_confirm_attempt_count += 1
         try:
             self.device.click(confirm_x, confirm_y)
         except RuntimeError as exc:
+            if (
+                self.nickname_confirm_attempt_count
+                >= MAX_NICKNAME_CONFIRM_ATTEMPTS
+            ):
+                LOGGER.error(
+                    "昵称确定连续两次点击接口失败，退出任务，用户需手动处理："
+                    "nickname=%s error=%s",
+                    self.generated_nickname,
+                    exc,
+                )
+                return self._finish(1, "昵称确定连续两次点击失败")
             return self._handle_action_error("nickname_confirm", str(exc))
 
         self.nickname_attempts += 1
@@ -1058,6 +1224,14 @@ class QuizWorkflow:
             nickname,
             confirm_x,
             confirm_y,
+        )
+
+        # 点击接口成功不代表弹窗已经提交；先给 Android 页面响应时间，再截图判断
+        # 弹窗是否真正消失，避免把尚未生效的点击误记为已确认。
+        wait_page_transition(
+            self.config.click.page_transition_delay_ms,
+            "昵称确定点击成功，等待提交结果",
+            self.answered_count,
         )
 
         try:
@@ -1081,6 +1255,18 @@ class QuizWorkflow:
                 "昵称提交后命中完整完成页，跳过文本模型错误判断：nickname=%s",
                 nickname,
             )
+        elif (
+            result_kind == "promotion_success"
+            and detect_promotion_success(result_lines) is not None
+        ):
+            # 确定后重新出现“设置昵称”是可直接观测的业务失败，不能交给文本模型
+            # 猜测为成功后永久等待。清理本次昵称并受三次提交上限约束重试。
+            self.nickname_confirm_attempt_count = 0
+            return self._handle_nickname_submission_failure(
+                "昵称确定后重新出现设置昵称入口，提交未生效",
+                "请生成不同昵称后重试",
+                [line.text for line in result_lines],
+            )
         else:
             try:
                 judgement = self.answer_model.judge_nickname_error(
@@ -1094,20 +1280,53 @@ class QuizWorkflow:
                     [line.text for line in result_lines],
                 )
             if judgement.is_error:
+                self.nickname_confirm_attempt_count = 0
                 return self._handle_nickname_submission_failure(
                     judgement.reason,
                     judgement.suggestion,
                     [line.text for line in result_lines],
                 )
+            result_dialog = detect_nickname_dialog(result_lines)
+            if result_dialog is not None:
+                nickname_visible = self._nickname_text_visible(
+                    nickname,
+                    result_lines,
+                )
+                self.nickname_entered = nickname_visible
+                self.nickname_input_attempted = True
+                LOGGER.warning(
+                    "昵称确定点击后弹窗仍存在，提交尚未生效："
+                    "nickname_visible=%s confirm_attempt=%d/%d "
+                    "submission_attempt=%d/3 nickname=%s",
+                    nickname_visible,
+                    self.nickname_confirm_attempt_count,
+                    MAX_NICKNAME_CONFIRM_ATTEMPTS,
+                    self.nickname_attempts,
+                    nickname,
+                )
+                if (
+                    self.nickname_confirm_attempt_count
+                    >= MAX_NICKNAME_CONFIRM_ATTEMPTS
+                ):
+                    LOGGER.error(
+                        "昵称确定连续两次点击后弹窗仍存在，退出任务，"
+                        "用户需手动处理：nickname=%s",
+                        nickname,
+                    )
+                    return self._finish(1, "昵称确定连续两次未生效")
+                if self.config.execution.once:
+                    return self._finish(1, "once 昵称确定点击未生效")
+                self._wait_retry(
+                    "昵称确定点击未生效，等待补点确定"
+                    if nickname_visible
+                    else "昵称确定点击未生效，等待覆盖输入框后重试"
+                )
+                return None
 
+        self.nickname_confirm_attempt_count = 0
         self.nickname_entered = False
         self.nickname_feedback = ""
         self.nickname_confirm_clicked = True
-        wait_page_transition(
-            self.config.click.page_transition_delay_ms,
-            "昵称提交判断成功，等待后续页面",
-            self.answered_count,
-        )
         LOGGER.info(
             "昵称提交结果判断成功：attempt=%d/3 nickname=%s",
             self.nickname_attempts,
@@ -1123,10 +1342,10 @@ class QuizWorkflow:
         nickname: str,
         lines: list[OcrLine],
     ) -> bool:
-        """确认 OCR 至少有一行完整包含本次生成昵称，避免误用键盘局部文本。"""
+        """确认 OCR 至少有一行与本次昵称完全一致，拒绝重复追加或超长文本。"""
         target = normalize_quiz_text(nickname)
         return bool(target) and any(
-            target in normalize_quiz_text(line.text) for line in lines
+            target == normalize_quiz_text(line.text) for line in lines
         )
 
     def _handle_nickname_submission_failure(
@@ -1146,6 +1365,7 @@ class QuizWorkflow:
         )
         self.nickname_confirm_clicked = False
         self.nickname_entered = False
+        self.nickname_confirm_attempt_count = 0
         self.generated_nickname = None
         self.nickname_feedback = (suggestion or reason).strip()
         if self.nickname_attempts >= 3:
@@ -1154,6 +1374,8 @@ class QuizWorkflow:
                 reason,
             )
             return self._finish(1, "昵称连续三次提交失败")
+        if self.config.execution.once:
+            return self._finish(1, "once 昵称提交失败")
         self._wait_retry("昵称提交失败，按模型建议重新生成昵称")
         return None
 
@@ -1163,6 +1385,15 @@ class QuizWorkflow:
         lines: list[OcrLine],
     ) -> int | None:
         """昵称确定后等待完整中英文完成页，特征不足时不提前结束。"""
+        if (
+            kind == "promotion_success"
+            and detect_promotion_success(lines) is not None
+        ):
+            return self._handle_nickname_submission_failure(
+                "昵称确认后的后续截图重新出现设置昵称入口，提交未生效",
+                "请生成不同昵称后重试",
+                [line.text for line in lines],
+            )
         LOGGER.info(
             "昵称确定后尚未命中完整完成页：type=%s ocr_texts=%s",
             kind,

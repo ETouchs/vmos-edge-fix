@@ -42,7 +42,14 @@ from bilibili.quiz.helper import (
 )
 from bilibili.quiz.helper.answer_model import ModelAnswer, NicknameJudgement
 from bilibili.quiz.helper.timing import wait_page_transition
-from bilibili.quiz.helper.workflow import QuizWorkflow
+from bilibili.quiz.helper.workflow import (
+    MAX_ANSWER_MODEL_FAILURES,
+    MAX_LOW_CONFIDENCE_ATTEMPTS,
+    MAX_NICKNAME_CONFIRM_ATTEMPTS,
+    MAX_NICKNAME_GENERATION_FAILURES,
+    QUIZ_ENTRY,
+    QuizWorkflow,
+)
 from bilibili.quiz.main import configure_logging
 from bilibili.quiz.resource_hook import (
     export_question_bank,
@@ -116,9 +123,14 @@ class FakeDevice:
         self.input_texts: list[str] = []
         self.replace_texts: list[str] = []
         self.screenshots: list[bytes] = []
+        self.node_clicks: list[tuple[dict[str, str], int]] = []
 
     def click(self, x: int, y: int) -> None:
         self.clicks.append((x, y))
+
+    def click_node(self, selector: dict[str, str], wait_timeout: int = 0) -> bool:
+        self.node_clicks.append((selector, wait_timeout))
+        return True
 
     def input_text(self, text: str) -> None:
         self.input_texts.append(text)
@@ -217,6 +229,22 @@ class NormalizationAndBankTest(unittest.TestCase):
     def test_duplicate_normalized_options_are_rejected(self) -> None:
         with self.assertRaises(RuntimeError):
             build_question_identity("题目", ["A。", "Ａ"])
+
+    def test_read_only_bank_never_creates_missing_file_or_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nested" / "bank.sqlite3"
+            with self.assertRaisesRegex(RuntimeError, "只读题库文件不存在"):
+                QuestionBank(path, read_only=True)
+            self.assertFalse(path.parent.exists())
+
+            writable = QuestionBank(path)
+            identity = build_question_identity("问题", ["甲", "乙"])
+            writable.stage(identity, 0, "seed")
+            writable.confirm(identity.key, identity.options_normalized[0])
+            readonly = QuestionBank(path, read_only=True)
+            self.assertEqual(readonly.lookup(identity).answer_index, 0)
+            with self.assertRaisesRegex(RuntimeError, "只读题库禁止暂存"):
+                readonly.stage(identity, 1, "test")
 
     def test_sqlite_provisional_confirm_lookup_and_wrong_update(self) -> None:
         identity = build_question_identity("问题？", ["甲。", "乙！"])
@@ -388,6 +416,25 @@ class PageAndCaptchaTest(unittest.TestCase):
             detect_wrong_answer_options(options, synthetic_question_png({0, 1})),
             set(),
         )
+        with self.assertRaisesRegex(RuntimeError, "固定选项数未完整识别"):
+            extract_quiz(english_question_lines(), 1280, 3)
+
+    def test_config_rejects_non_finite_numbers_and_too_many_options(self) -> None:
+        template = (ROOT / "bilibili/quiz/config.template.yaml").read_text(
+            encoding="utf-8"
+        )
+        variants = (
+            ("option_count: null", "option_count: 7", "2 到 6"),
+            ("delay: 3", "delay: .nan", "有限数字"),
+            ('retry_interval_range: "1,2"', 'retry_interval_range: "1,inf"', "有限数字"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for old, new, message in variants:
+                with self.subTest(replacement=new):
+                    path = Path(directory) / "config.yaml"
+                    path.write_text(template.replace(old, new, 1), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        load_config(path)
 
     def test_english_result_and_blank_nickname_dialog(self) -> None:
         promotion = [
@@ -499,6 +546,18 @@ class PageAndCaptchaTest(unittest.TestCase):
             parse_generated_nickname('{"nickname":"光影剧场Lens1"}'),
             "光影剧场Lens1",
         )
+        self.assertEqual(
+            parse_generated_nickname(
+                '{"nickname":"光影剧场Lens1"}',
+                "123456",
+            ),
+            "光影剧Len123456",
+        )
+        with self.assertRaises(RuntimeError):
+            parse_generated_nickname(
+                '{"nickname":"光影剧-Lens1"}',
+                "123456",
+            )
         for content in (
             '{"nickname":"影视 推荐"}',
             '{"nickname":"光影剧Lens1","reason":"多余字段"}',
@@ -540,8 +599,14 @@ class PageAndCaptchaTest(unittest.TestCase):
             "bilibili.quiz.helper.answer_model.secrets.token_hex",
             side_effect=["a" * 16, "b" * 16],
         ):
-            self.assertEqual(model.generate_nickname(), "光影剧Lens1")
-            self.assertEqual(model.generate_nickname(), "光影剧Lens1")
+            first = model.generate_nickname()
+            second = model.generate_nickname()
+
+        self.assertNotEqual(first, second)
+        self.assertRegex(first, r"^光影剧Len[1-9][0-9]{5}$")
+        self.assertRegex(second, r"^光影剧Len[1-9][0-9]{5}$")
+        self.assertEqual(len(first), 12)
+        self.assertEqual(len(second), 12)
 
         user_prompts = [
             request["messages"][1]["content"]  # type: ignore[index]
@@ -883,6 +948,16 @@ class WorkflowCaptchaTest(unittest.TestCase):
         self.assertEqual(device.clicks, [])
         self.assertIsNone(workflow.pending_captcha_digest)
 
+    def test_wrong_unified_captcha_result_type_is_recoverable(self) -> None:
+        workflow, device, _, _ = self._workflow()
+        workflow.captcha_solver = SimpleNamespace(solve=lambda *_: object())
+        with patch("bilibili.quiz.helper.workflow.wait_random_interval"):
+            self.assertIsNone(
+                workflow._handle_captcha(b"image", [], 720, 1280)
+            )
+        self.assertEqual(workflow.captcha_attempt_count, 1)
+        self.assertEqual(device.clicks, [])
+
 
 class WorkflowQuestionTest(unittest.TestCase):
     """验证题库优先、答错更新和 dry-run 零写入。"""
@@ -966,6 +1041,74 @@ class WorkflowQuestionTest(unittest.TestCase):
             self.assertEqual(model.calls, 1)
             self.assertEqual(device.clicks, [])
             self.assertIsNone(bank.lookup(identity))
+
+    def test_fifth_low_confidence_answer_exits_for_manual_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0, confidence=0.05)
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            with patch("bilibili.quiz.helper.workflow.wait_random_interval"):
+                results = [
+                    workflow._handle_question(question_lines(), 720, 1280)
+                    for _ in range(MAX_LOW_CONFIDENCE_ATTEMPTS)
+                ]
+
+            self.assertEqual(
+                results,
+                [None] * (MAX_LOW_CONFIDENCE_ATTEMPTS - 1) + [1],
+            )
+            self.assertEqual(model.calls, MAX_LOW_CONFIDENCE_ATTEMPTS)
+            self.assertEqual(device.clicks, [])
+
+    def test_fifth_answer_model_failure_exits_instead_of_retrying_forever(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            with (
+                patch.object(
+                    model,
+                    "choose",
+                    side_effect=RuntimeError("provider unavailable"),
+                ) as choose,
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                results = [
+                    workflow._handle_question(question_lines(), 720, 1280)
+                    for _ in range(MAX_ANSWER_MODEL_FAILURES)
+                ]
+
+            self.assertEqual(
+                results,
+                [None] * (MAX_ANSWER_MODEL_FAILURES - 1) + [1],
+            )
+            self.assertEqual(choose.call_count, MAX_ANSWER_MODEL_FAILURES)
+            self.assertEqual(device.clicks, [])
+
+    def test_dry_run_navigation_is_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                dry_run=True,
+                once=False,
+            )
+            device.screenshots.append(b"current-page")
+            with patch(
+                "bilibili.quiz.helper.workflow.run_ocr",
+                return_value=[line("第1/10题", 50, 80, 200, 110)],
+            ):
+                workflow.navigate_to_quiz()
+
+            self.assertEqual(workflow.app.actions, [])
+            self.assertEqual(device.node_clicks, [])
+            self.assertEqual(device.clicks, [])
 
     def test_answer_click_waits_for_transition_before_only_random_interval(
         self,
@@ -1096,12 +1239,9 @@ class WorkflowQuestionTest(unittest.TestCase):
                     ("start", None),
                     ("start_main_activity", None),
                     ("click_text", "Me"),
-                    (
-                        "click_text_pattern",
-                        r"Take\s+the\s+Certification\s+Q.*",
-                    ),
                 ],
             )
+            self.assertEqual(device.node_clicks, [(QUIZ_ENTRY, 15000)])
 
     def test_promotion_success_opens_nickname_dialog(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1127,6 +1267,88 @@ class WorkflowQuestionTest(unittest.TestCase):
                 )
             self.assertIsNone(result)
             self.assertEqual(len(device.clicks), 1)
+
+    def test_nickname_generation_failure_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            dialog = [
+                line("设置昵称", 250, 100, 500, 150),
+                line("輸入昵称", 180, 300, 480, 350),
+                line("确定", 420, 450, 560, 500),
+            ]
+            with (
+                patch.object(
+                    model,
+                    "generate_nickname",
+                    side_effect=RuntimeError("provider unavailable"),
+                ) as generate,
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                results = [
+                    workflow._handle_nickname_dialog(dialog, 720, 1280)
+                    for _ in range(MAX_NICKNAME_GENERATION_FAILURES)
+                ]
+
+            self.assertEqual(
+                results,
+                [None] * (MAX_NICKNAME_GENERATION_FAILURES - 1) + [1],
+            )
+            self.assertEqual(generate.call_count, MAX_NICKNAME_GENERATION_FAILURES)
+            self.assertEqual(device.clicks, [])
+
+    def test_return_to_set_nickname_page_is_submission_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            nickname = "光影剧Lens1"
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line(nickname, 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            promotion = [
+                line("Promoted", 100, 200, 500, 260),
+                line("Welcome to bilibili Membership!", 100, 300, 620, 360),
+                line("Unlock with Nickname", 200, 700, 600, 760),
+                line("Exit Quiz", 250, 900, 480, 960),
+            ]
+            workflow.generated_nickname = nickname
+            workflow.nickname_entered = True
+            device.screenshots.append(b"returned-to-promotion")
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    return_value=promotion,
+                ),
+            ):
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+
+            self.assertEqual(model.nickname_judgement_calls, 0)
+            self.assertEqual(workflow.nickname_attempts, 1)
+            self.assertIsNone(workflow.generated_nickname)
+            self.assertFalse(workflow.nickname_confirm_clicked)
             self.assertEqual(device.input_texts, [])
 
     def test_nickname_confirm_waits_for_complete_page(self) -> None:
@@ -1171,11 +1393,332 @@ class WorkflowQuestionTest(unittest.TestCase):
                     720,
                     1280,
                 )
-                confirmed = workflow._handle_nickname_dialog(lines, 720, 1280)
+                waiting = workflow._handle_post_nickname_page(
+                    "unknown",
+                    [line("昵称提交成功", 100, 100, 400, 150)],
+                )
             self.assertIsNone(result)
-            self.assertIsNone(confirmed)
+            self.assertIsNone(waiting)
             self.assertEqual(model.nickname_calls, 1)
             self.assertEqual(device.input_texts, ["光影剧Lens1"])
+            self.assertEqual(len(device.clicks), 2)
+            self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_visible_entered_nickname_recovers_stale_confirm_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line("Set nickname to unlock remaining", 180, 180, 600, 225),
+                line("privileges", 300, 235, 460, 275),
+                line("光影剧Lens1", 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            complete = [
+                line("Promoted", 100, 200, 500, 260),
+                line("Welcome to bilibili Membership!", 100, 300, 620, 360),
+                line("Exit Quiz", 250, 700, 480, 760),
+            ]
+            workflow.generated_nickname = "光影剧Lens1"
+            workflow.nickname_entered = False
+            workflow.nickname_confirm_clicked = True
+            workflow.nickname_attempts = 1
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    return_value=complete,
+                ),
+            ):
+                device.screenshots.append(b"after-submit")
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(device.input_texts, [])
+            self.assertEqual(device.replace_texts, [])
+            self.assertEqual(workflow.nickname_attempts, 2)
+            self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_visible_generated_nickname_skips_duplicate_input(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line("Set nickname to unlock remaining", 180, 180, 600, 225),
+                line("privileges", 300, 235, 460, 275),
+                line("光影剧Lens1", 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            complete = [
+                line("Promoted", 100, 200, 500, 260),
+                line("Welcome to bilibili Membership!", 100, 300, 620, 360),
+                line("Exit Quiz", 250, 700, 480, 760),
+            ]
+            workflow.generated_nickname = "光影剧Lens1"
+            workflow.nickname_entered = False
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    return_value=complete,
+                ),
+            ):
+                device.screenshots.append(b"after-submit")
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(device.input_texts, [])
+            self.assertEqual(device.replace_texts, [])
+            self.assertTrue(workflow.nickname_confirm_clicked)
+
+    def test_second_ineffective_nickname_confirm_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line("Set nickname to unlock remaining", 180, 180, 600, 225),
+                line("privileges", 300, 235, 460, 275),
+                line("光影剧Len123456", 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            workflow.generated_nickname = "光影剧Len123456"
+            workflow.nickname_entered = True
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    return_value=entered_dialog,
+                ),
+            ):
+                device.screenshots.extend([b"submit-1", b"submit-2"])
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+                self.assertEqual(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    ),
+                    1,
+                )
+
+            self.assertEqual(
+                workflow.nickname_confirm_attempt_count,
+                MAX_NICKNAME_CONFIRM_ATTEMPTS,
+            )
+            self.assertEqual(len(device.clicks), MAX_NICKNAME_CONFIRM_ATTEMPTS)
+            self.assertEqual(device.input_texts, [])
+            self.assertEqual(device.replace_texts, [])
+
+    def test_second_nickname_confirm_api_failure_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            nickname = "光影剧Len123456"
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line(nickname, 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            workflow.generated_nickname = nickname
+            workflow.nickname_entered = True
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch.object(
+                    device,
+                    "click",
+                    side_effect=RuntimeError("click failed"),
+                ) as click_mock,
+            ):
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+                self.assertEqual(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    ),
+                    1,
+                )
+
+            self.assertEqual(click_mock.call_count, MAX_NICKNAME_CONFIRM_ATTEMPTS)
+            self.assertEqual(
+                workflow.nickname_confirm_attempt_count,
+                MAX_NICKNAME_CONFIRM_ATTEMPTS,
+            )
+
+    def test_remaining_dialog_without_nickname_replaces_before_second_confirm(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            nickname = "光影剧Len123456"
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line(nickname, 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            blank_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line("Set nickname to unlock remaining", 180, 180, 600, 225),
+                line("privileges", 300, 235, 460, 275),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            workflow.generated_nickname = nickname
+            workflow.nickname_entered = True
+            workflow.nickname_input_attempted = True
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[blank_dialog, entered_dialog, blank_dialog],
+                ),
+            ):
+                device.screenshots.extend(
+                    [b"submit-1", b"after-replace", b"submit-2"]
+                )
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        entered_dialog,
+                        720,
+                        1280,
+                    )
+                )
+                self.assertEqual(
+                    workflow._handle_nickname_dialog(
+                        blank_dialog,
+                        720,
+                        1280,
+                    ),
+                    1,
+                )
+
+            self.assertEqual(device.input_texts, [])
+            self.assertEqual(device.replace_texts, [nickname])
+            self.assertEqual(workflow.nickname_confirm_attempt_count, 2)
+
+    def test_duplicate_nickname_text_is_replaced_before_confirm(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel()
+            workflow, device, _ = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            nickname = "光影剧Len123456"
+            duplicate_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line(f"{nickname}{nickname}", 180, 330, 620, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            entered_dialog = [
+                line("Set Nickname", 250, 100, 500, 150),
+                line(nickname, 180, 330, 480, 380),
+                line("Cancel", 180, 450, 300, 500),
+                line("Confirm", 420, 450, 560, 500),
+            ]
+            complete = [
+                line("Promoted", 100, 200, 500, 260),
+                line("Welcome to bilibili Membership!", 100, 300, 620, 360),
+                line("Exit Quiz", 250, 700, 480, 760),
+            ]
+            workflow.generated_nickname = nickname
+            workflow.nickname_entered = False
+            workflow.nickname_input_attempted = True
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+                patch(
+                    "bilibili.quiz.helper.workflow.png_size",
+                    return_value=(720, 1280),
+                ),
+                patch(
+                    "bilibili.quiz.helper.workflow.run_ocr",
+                    side_effect=[entered_dialog, complete],
+                ),
+            ):
+                device.screenshots.extend([b"after-replace", b"after-submit"])
+                self.assertIsNone(
+                    workflow._handle_nickname_dialog(
+                        duplicate_dialog,
+                        720,
+                        1280,
+                    )
+                )
+
+            self.assertEqual(device.input_texts, [])
+            self.assertEqual(device.replace_texts, [nickname])
             self.assertEqual(len(device.clicks), 2)
             self.assertTrue(workflow.nickname_confirm_clicked)
 

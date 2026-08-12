@@ -1,7 +1,7 @@
 {
   "name": "vmos-edge-desktop",
   "productName": "VMOS Edge Fix",
-  "version": "2.1.5-fix-14",
+  "version": "2.1.5-fix-15",
   "description": "VMOS Edge Desktop",
   "main": "./out/main/index.js",
   "author": "VMOS Edge",

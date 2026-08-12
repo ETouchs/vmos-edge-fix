@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import ssl
 import threading
@@ -27,9 +28,14 @@ ERROR_PREFIXES = (
     "NO_ACTIVATION",
     "NO_NUMBERS",
     "NO_BALANCE",
+    "MAX_PRICE_EXCEEDED",
     "SERVICE_UNAVAILABLE_REGION",
     "ERROR_SQL",
 )
+
+
+class GrizzlySmsRequestError(RuntimeError):
+    """Grizzly HTTP 请求未完成；调用方可在业务时限内安全重试。"""
 
 
 @dataclass(frozen=True)
@@ -104,8 +110,8 @@ class GrizzlySmsClient:
                 "未配置 Grizzly SMS API Key：请填写 sms.api_key "
                 "或设置 GRIZZLY_SMS_API_KEY"
             )
-        if timeout <= 0:
-            raise ValueError("Grizzly SMS 请求超时必须大于 0")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Grizzly SMS 请求超时必须是大于 0 的有限数字")
         self.api_key = api_key.strip()
         self.timeout = timeout
         # macOS 独立 Python、嵌入式 Python 等运行时经常没有同步系统钥匙串，显式
@@ -114,7 +120,17 @@ class GrizzlySmsClient:
             cafile=certifi.where()
         )
 
-    def _request(self, action: str, **parameters: str) -> str:
+    def _request(
+        self,
+        action: str,
+        *,
+        timeout: float | None = None,
+        **parameters: str,
+    ) -> str:
+        """调用 Grizzly API；可按当前业务剩余时间收紧单次请求超时。"""
+        request_timeout = self.timeout if timeout is None else min(self.timeout, timeout)
+        if not math.isfinite(request_timeout) or request_timeout <= 0:
+            raise ValueError("Grizzly SMS 请求超时必须是大于 0 的有限数字")
         query = {"api_key": self.api_key, "action": action, **parameters}
         request = urllib.request.Request(
             f"{GRIZZLY_API_URL}?{urllib.parse.urlencode(query)}",
@@ -123,20 +139,27 @@ class GrizzlySmsClient:
                 "User-Agent": "VMOS-Edge-Bilibili-Login",
             },
         )
-        LOGGER.debug("调用 Grizzly SMS：action=%s", action)
+        LOGGER.debug(
+            "调用 Grizzly SMS：action=%s timeout=%.3fs parameter_keys=%s",
+            action,
+            request_timeout,
+            sorted(parameters),
+        )
         try:
             with urllib.request.urlopen(
                 request,
-                timeout=self.timeout,
+                timeout=request_timeout,
                 context=self.ssl_context,
             ) as response:
                 raw = response.read(1024 * 1024 + 1)
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(
+            raise GrizzlySmsRequestError(
                 f"Grizzly SMS {action} 返回 HTTP {exc.code}"
             ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise RuntimeError(f"调用 Grizzly SMS {action} 失败：{exc}") from exc
+            raise GrizzlySmsRequestError(
+                f"调用 Grizzly SMS {action} 失败：{exc}"
+            ) from exc
         if len(raw) > 1024 * 1024:
             raise RuntimeError(f"Grizzly SMS {action} 响应超过 1 MB")
         text = raw.decode("utf-8", errors="replace").strip()
@@ -208,12 +231,29 @@ class GrizzlySmsClient:
                 return country
         raise RuntimeError(f"接码国家已不可用：country={country_code}")
 
-    def get_number(self, country_code: str) -> SmsActivation:
-        """为固定 B 站服务 ``zs`` 获取一个号码。"""
-        raw = self._request("getNumber", service=SERVICE_CODE, country=country_code)
+    def get_number(self, country_code: str, max_price: float) -> SmsActivation:
+        """在服务端原子价格上限内为固定 B 站服务 ``zs`` 获取号码。"""
+        if not math.isfinite(max_price) or max_price <= 0:
+            raise ValueError("Grizzly SMS 单号最高价格必须是大于 0 的有限数字")
+        LOGGER.info(
+            "准备调用 Grizzly SMS 取号：service=%s country_code=%s max_price=%.4f",
+            SERVICE_CODE,
+            country_code,
+            max_price,
+        )
+        raw = self._request(
+            "getNumber",
+            service=SERVICE_CODE,
+            country=country_code,
+            maxPrice=format(max_price, ".15g"),
+        )
         parts = raw.split(":", 2)
         if len(parts) != 3 or parts[0].upper() != "ACCESS_NUMBER":
-            raise RuntimeError(f"Grizzly SMS getNumber 返回格式无效：{raw[:120]}")
+            prefix = raw.partition(":")[0][:40]
+            raise RuntimeError(
+                "Grizzly SMS getNumber 返回格式无效："
+                f"response_prefix={prefix!r} response_length={len(raw)}"
+            )
         activation_id, phone_number = parts[1].strip(), parts[2].strip()
         if not activation_id or not phone_number or not phone_number.lstrip("+").isdigit():
             raise RuntimeError("Grizzly SMS getNumber 返回的激活 ID 或手机号无效")
@@ -224,28 +264,51 @@ class GrizzlySmsClient:
         )
         return SmsActivation(activation_id, phone_number)
 
-    def get_status(self, activation_id: str) -> str:
-        """获取激活状态，保留兼容协议原始状态文本。"""
-        return self._request("getStatus", id=activation_id)
+    def get_status(self, activation_id: str, timeout: float | None = None) -> str:
+        """获取激活状态，并可限制本次请求的最长等待时间。"""
+        return self._request("getStatus", timeout=timeout, id=activation_id)
 
-    def set_status(self, activation_id: str, status: int) -> str:
-        """更新激活状态并校验服务确认响应。"""
+    def set_status(
+        self,
+        activation_id: str,
+        status: int,
+        timeout: float | None = None,
+    ) -> str:
+        """更新激活状态，并严格匹配该动作唯一允许的确认响应。"""
+        expected_responses = {
+            1: "ACCESS_READY",
+            3: "ACCESS_RETRY_GET",
+            6: "ACCESS_ACTIVATION",
+            8: "ACCESS_CANCEL",
+        }
+        expected = expected_responses.get(status)
+        if expected is None:
+            raise ValueError(f"不支持的 Grizzly SMS 激活状态：{status}")
         LOGGER.debug(
-            "准备更新 Grizzly SMS 激活状态：activation_id=%s status=%d",
+            "准备更新 Grizzly SMS 激活状态：activation_id=%s status=%d "
+            "expected_response=%s timeout=%s",
             activation_id,
             status,
+            expected,
+            timeout if timeout is not None else self.timeout,
         )
-        raw = self._request("setStatus", id=activation_id, status=str(status))
+        raw = self._request(
+            "setStatus",
+            timeout=timeout,
+            id=activation_id,
+            status=str(status),
+        )
         LOGGER.debug(
             "Grizzly SMS 激活状态原始响应：activation_id=%s status=%d response=%s",
             activation_id,
             status,
             raw[:120],
         )
-        if not raw.upper().startswith(
-            ("ACCESS_READY", "ACCESS_RETRY_GET", "ACCESS_ACTIVATION", "ACCESS_CANCEL")
-        ):
-            raise RuntimeError(f"Grizzly SMS setStatus 返回格式无效：{raw[:120]}")
+        if raw != expected:
+            raise RuntimeError(
+                "Grizzly SMS setStatus 未确认目标状态："
+                f"status={status} expected={expected} actual={raw[:120]}"
+            )
         LOGGER.info(
             "Grizzly SMS 激活状态更新成功：activation_id=%s status=%d response=%s",
             activation_id,
@@ -264,6 +327,12 @@ class ActivationLease:
         self._closed = False
         self._lock = threading.Lock()
 
+    @property
+    def closed(self) -> bool:
+        """返回激活是否已经确认取消，或已记录不可逆的完成意图。"""
+        with self._lock:
+            return self._closed
+
     def ready(self) -> None:
         """通知服务当前号码已经触发短信发送。"""
         self.client.set_status(self.activation.activation_id, 1)
@@ -272,19 +341,23 @@ class ActivationLease:
         """通知服务在同一号码等待下一条短信。"""
         self.client.set_status(self.activation.activation_id, 3)
 
-    def finish(self, reason: str = "页面确认登录成功") -> None:
-        """在 B 站页面确认登录成功后完成激活。"""
+    def finish(self, reason: str = "已收到短信验证码") -> None:
+        """收到验证码后完成激活；完成请求不确定时也绝不回退为取消。
+
+        Grizzly 已返回验证码时，该号码已经可能计费。先记录终结意图再请求状态 6，
+        可避免响应超时后 ``__exit__`` 又发送相反的状态 8。
+        """
         with self._lock:
             if self._closed:
                 return
+            self._closed = True
             LOGGER.info(
                 "Grizzly SMS 激活终结决策：activation_id=%s action=finish "
                 "status=6 reason=%s",
                 self.activation.activation_id,
                 reason,
             )
-            self.client.set_status(self.activation.activation_id, 6)
-            self._closed = True
+        self.client.set_status(self.activation.activation_id, 6)
 
     def cancel(self, reason: str = "激活租约未完成") -> None:
         """取消尚未完成的激活；取消失败由调用方记录但不覆盖原始异常。"""
