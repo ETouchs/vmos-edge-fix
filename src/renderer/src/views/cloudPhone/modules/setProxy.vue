@@ -1,11 +1,18 @@
 <template>
   <VmosDialog
     v-model="visible"
-    :title="t('cloudPhone.setProxyTitle', { name: currentDevice?.user_name })"
+    :title="proxyDialogTitle"
     width="600px"
     :show-close="!loading && !checking"
     @closed="handleClose"
   >
+    <template #header>
+      <span>{{ baseProxyDialogTitle }}</span>
+      <template v-if="!proxyEngineVisible">
+        <span>：</span>
+        <span class="proxy-engine-title-mode">{{ defaultProxyEngineTitle }}</span>
+      </template>
+    </template>
     <el-form
       :model="proxyForm"
       ref="formRef"
@@ -66,7 +73,7 @@
         </div>
         <span v-else>-</span>
       </el-form-item>
-      <el-form-item prop="engineType">
+      <el-form-item v-if="proxyEngineVisible" prop="engineType">
         <template #label>
           <span class="engine-type-label">
             {{ t('cloudPhone.engineType') }}
@@ -297,13 +304,20 @@ import { ElForm, ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '@shared/api'
 import { buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
-import { CONFIG_KEYS } from '@shared/constant'
+import {
+  CONFIG_KEYS,
+  DEFAULT_PROXY_ENGINE_TYPE,
+  DEFAULT_PROXY_ENGINE_VISIBLE,
+  parseProxyEngineType,
+  parseProxyEngineVisible,
+  type ProxyEngineType
+} from '@shared/constant'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
 import { applyDeviceProxy, type ProxyOperationPhase } from '../utils/proxyDeviceApi'
-import { mergeProxyConfig } from '../utils/proxyPayload'
+import { mergeProxyConfig, resolveProxyEngineType } from '../utils/proxyPayload'
 import {
   applyDeviceSimulationProfile,
   buildProxySimulationProfile,
@@ -324,8 +338,23 @@ const proxyForm = ref<any>({
   ipSimulatorDisabled: true,
   isTransferAgent: false,
   transferAgentId: '',
-  engineType: 0
+  engineType: DEFAULT_PROXY_ENGINE_TYPE
 })
+const proxyEngineVisible = ref(DEFAULT_PROXY_ENGINE_VISIBLE)
+const defaultProxyEngineType = ref<ProxyEngineType>(DEFAULT_PROXY_ENGINE_TYPE)
+const baseProxyDialogTitle = computed(() =>
+  t('cloudPhone.setProxyTitle', { name: currentDevice.value?.user_name })
+)
+const defaultProxyEngineTitle = computed(() =>
+  defaultProxyEngineType.value === 1
+    ? t('settings.proxyEngineEnhanced')
+    : t('settings.proxyEngineStandard')
+)
+const proxyDialogTitle = computed(() =>
+  proxyEngineVisible.value
+    ? baseProxyDialogTitle.value
+    : `${baseProxyDialogTitle.value}：${defaultProxyEngineTitle.value}`
+)
 // 当前代理信息
 const currentProxy = ref<any>({
   engineType: 0,
@@ -525,7 +554,11 @@ const handleSave = () => {
         let params: any = {
           dnsOverProxyDisabled: !proxyForm.value.dnsOverProxyDisabled,
           udpDisabled: !proxyForm.value.udpDisabled,
-          engineType: Number(proxyForm.value.engineType || 0),
+          engineType: resolveProxyEngineType(
+            proxyEngineVisible.value,
+            proxyForm.value.engineType,
+            defaultProxyEngineType.value
+          ),
           ip: proxy?.host,
           port: proxy?.port,
           proxyType: 'proxy',
@@ -733,6 +766,21 @@ const getCheckStrategy = async () => {
   }
 }
 
+const loadProxyEngineConfig = async () => {
+  try {
+    const [visibleRes, defaultTypeRes] = await Promise.all([
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_VISIBLE),
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE)
+    ])
+    proxyEngineVisible.value = parseProxyEngineVisible(visibleRes.data)
+    defaultProxyEngineType.value = parseProxyEngineType(defaultTypeRes.data)
+  } catch {
+    proxyEngineVisible.value = DEFAULT_PROXY_ENGINE_VISIBLE
+    defaultProxyEngineType.value = DEFAULT_PROXY_ENGINE_TYPE
+  }
+  proxyForm.value.engineType = defaultProxyEngineType.value
+}
+
 const handleCheckStrategyChange = () => {
   ipc.invoke(CONFIG_EVENTS.SET_CONFIG, {
     key: CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE,
@@ -741,9 +789,12 @@ const handleCheckStrategyChange = () => {
   getCheckStrategy()
 }
 
-const init = (device: Device) => {
+const init = async (device: Device) => {
   currentDevice.value = device
   currentProxyRecords.value = []
+  proxyEngineVisible.value = DEFAULT_PROXY_ENGINE_VISIBLE
+  defaultProxyEngineType.value = DEFAULT_PROXY_ENGINE_TYPE
+  proxyForm.value.engineType = DEFAULT_PROXY_ENGINE_TYPE
   Object.assign(currentProxy.value, {
     engineType: 0,
     proxyType: '',
@@ -751,10 +802,11 @@ const init = (device: Device) => {
     port: '',
     nodes: []
   })
+  await loadProxyEngineConfig()
   void getProxy().finally(() => {
     void refreshProxyUsage()
   })
-  getCheckStrategy()
+  void getCheckStrategy()
 
   visible.value = true
 }
@@ -775,6 +827,13 @@ defineExpose({
       }
     }
   }
+}
+
+.proxy-engine-title-mode {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
 }
 
 .label-row {

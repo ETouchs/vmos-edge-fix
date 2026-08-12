@@ -4,6 +4,8 @@ export const CONFIG_KEYS = {
   PROXY_CHECK_TIMEOUT: 'proxy.check.timeout',
   PROXY_CHECK_API_KEY: 'proxy.check.apiKey',
   PROXY_CHECK_PROVIDER_TYPE: 'proxy.check.providerType',
+  PROXY_ENGINE_VISIBLE: 'proxy.engine.visible',
+  PROXY_ENGINE_DEFAULT_TYPE: 'proxy.engine.defaultType',
   SCREENSHOT_STORAGE_PATH: 'screenshot.storagePath',
   VIDEO_CODEC_PREFERENCE: 'video.codec.preference',
   RENDER_PREFERENCE: 'render.preference',
@@ -24,6 +26,16 @@ export const CONFIG_KEYS = {
   CUSTOM_SCENE_PYTHON_PATH: 'customScene.pythonPath',
   CUSTOM_SCENE_CONCURRENCY: 'customScene.concurrency'
 } as const
+
+export type ProxyEngineType = 0 | 1
+
+export const DEFAULT_PROXY_ENGINE_VISIBLE = false
+export const DEFAULT_PROXY_ENGINE_TYPE: ProxyEngineType = 1
+
+export const parseProxyEngineVisible = (value?: string): boolean => value === '1'
+
+export const parseProxyEngineType = (value?: string): ProxyEngineType =>
+  value === '0' || value === '1' ? (Number(value) as ProxyEngineType) : DEFAULT_PROXY_ENGINE_TYPE
 
 export const NAV_MENU_KEYS = [
   'cloud',

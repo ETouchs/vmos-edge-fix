@@ -30,6 +30,11 @@ export default {
   disableHardwareAccel: '禁用硬件加速（使用 CPU 渲染）',
   hardwareAccelDesc:
     '当设备仅有集成显卡或显卡驱动兼容性较差时，启用硬件加速可能导致画面异常或稳定性问题，禁用后将使用 CPU 进行渲染，稳定性更高，但性能可能有所下降。修改后需重启客户端生效。',
+  proxySettings: '代理设置',
+  proxyEngineVisible: '代理引擎显示',
+  defaultProxyEngine: '默认代理引擎',
+  proxyEngineStandard: '标准模式',
+  proxyEngineEnhanced: '增强模式',
   proxyCheck: '检测代理',
   checkStrategy: '检测策略',
   apiKey: 'API Key',

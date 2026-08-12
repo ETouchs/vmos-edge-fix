@@ -405,6 +405,31 @@
         </div>
       </div>
 
+      <div class="group-header" style="margin-top: 40px">
+        <h3 class="group-title">{{ t('settings.proxySettings') }}</h3>
+        <div class="group-divider"></div>
+      </div>
+      <div class="group-content">
+        <div class="config-item">
+          <div class="config-label">
+            <span>{{ t('settings.proxyEngineVisible') }}</span>
+          </div>
+          <el-switch v-model="form.proxyEngineVisible" @change="handleProxyEngineVisibleChange" />
+        </div>
+        <div class="config-item">
+          <div class="config-label">
+            <span>{{ t('settings.defaultProxyEngine') }}</span>
+          </div>
+          <el-radio-group
+            v-model="form.defaultProxyEngineType"
+            @change="handleDefaultProxyEngineTypeChange"
+          >
+            <el-radio :value="0">{{ t('settings.proxyEngineStandard') }}</el-radio>
+            <el-radio :value="1">{{ t('settings.proxyEngineEnhanced') }}</el-radio>
+          </el-radio-group>
+        </div>
+      </div>
+
       <el-form ref="configFormRef" :model="configForm" :rules="configRules">
         <div class="group-header" style="margin-top: 40px">
           <h3 class="group-title">{{ t('settings.proxyCheck') }}</h3>
@@ -562,9 +587,14 @@ import { SHARED_EVENTS } from '@shared/ipc/shared.types'
 import { MEDIAMTX_GET_STATUS } from '@shared/ipc/channels'
 import {
   CONFIG_KEYS,
+  DEFAULT_PROXY_ENGINE_TYPE,
+  DEFAULT_PROXY_ENGINE_VISIBLE,
   DEFAULT_VISIBLE_NAV_MENUS,
   NAV_MENU_KEYS,
+  parseProxyEngineType,
+  parseProxyEngineVisible,
   parseVisibleNavMenus,
+  type ProxyEngineType,
   type NavMenuKey
 } from '@shared/constant'
 import { useI18n } from 'vue-i18n'
@@ -621,6 +651,8 @@ const form = ref({
   wheelSpeed: 100,
   keepHoverMove: false,
   minimizeToTray: false,
+  proxyEngineVisible: DEFAULT_PROXY_ENGINE_VISIBLE,
+  defaultProxyEngineType: DEFAULT_PROXY_ENGINE_TYPE as ProxyEngineType,
   streamFps: 30,
   streamBitrate: 2
 })
@@ -765,6 +797,13 @@ const loadConfig = async () => {
     )
     form.value.defaultVisibleMenus = parseVisibleNavMenus(defaultVisibleMenusRes.data)
 
+    const [proxyEngineVisibleRes, defaultProxyEngineTypeRes] = await Promise.all([
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_VISIBLE),
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE)
+    ])
+    form.value.proxyEngineVisible = parseProxyEngineVisible(proxyEngineVisibleRes.data)
+    form.value.defaultProxyEngineType = parseProxyEngineType(defaultProxyEngineTypeRes.data)
+
     // 加载代理检测配置
     const providerTypeRes = await ipc.invoke<string>(
       CONFIG_EVENTS.GET_CONFIGS,
@@ -901,6 +940,18 @@ const handleDefaultVisibleMenusChange = (menus: NavMenuKey[]) => {
     CONFIG_KEYS.DEFAULT_VISIBLE_MENUS,
     JSON.stringify(form.value.defaultVisibleMenus)
   )
+}
+
+const handleProxyEngineVisibleChange = (value: string | number | boolean) => {
+  const visible = value === true
+  form.value.proxyEngineVisible = visible
+  saveGenericConfig(CONFIG_KEYS.PROXY_ENGINE_VISIBLE, visible ? '1' : '0')
+}
+
+const handleDefaultProxyEngineTypeChange = (value: string | number | boolean | undefined) => {
+  const engineType = Number(value) === 0 ? 0 : 1
+  form.value.defaultProxyEngineType = engineType
+  saveGenericConfig(CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE, String(engineType))
 }
 
 const handleStreamFpsChange = (val: number | undefined) => {

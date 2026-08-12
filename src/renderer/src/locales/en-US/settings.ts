@@ -32,6 +32,11 @@ export default {
   disableHardwareAccel: 'Disable Hardware Acceleration (Use CPU Rendering)',
   hardwareAccelDesc:
     'When device only has integrated graphics or poor graphics driver compatibility, enabling hardware acceleration may cause display anomalies or stability issues. Disabling will use CPU rendering with higher stability but possibly lower performance. Changes take effect after restarting the client.',
+  proxySettings: 'Proxy Settings',
+  proxyEngineVisible: 'Show Proxy Engine',
+  defaultProxyEngine: 'Default Proxy Engine',
+  proxyEngineStandard: 'Standard Mode',
+  proxyEngineEnhanced: 'Enhanced Mode',
   proxyCheck: 'Proxy Check',
   checkStrategy: 'Check Strategy',
   apiKey: 'API Key',

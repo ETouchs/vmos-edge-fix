@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Proxy } from '@shared/ipc/data.types'
-import { buildProxyPayload, createDefaultProxyForm } from '../proxyPayload'
+import { parseProxyEngineType, parseProxyEngineVisible } from '@shared/constant'
+import { buildProxyPayload, createDefaultProxyForm, resolveProxyEngineType } from '../proxyPayload'
 
 const legacySsProxy = {
   id: 'proxy-1',
@@ -23,6 +24,26 @@ const legacySsProxy = {
 } as Proxy
 
 describe('proxyPayload', () => {
+  test('uses enhanced mode by default and accepts a configured engine type', () => {
+    expect(createDefaultProxyForm().engineType).toBe(1)
+    expect(createDefaultProxyForm(0).engineType).toBe(0)
+    expect(createDefaultProxyForm(1).engineType).toBe(1)
+  })
+
+  test('uses the configured default when the engine selector is hidden', () => {
+    expect(resolveProxyEngineType(false, 0, 1)).toBe(1)
+    expect(resolveProxyEngineType(false, 1, 0)).toBe(0)
+    expect(resolveProxyEngineType(true, 0, 1)).toBe(0)
+    expect(resolveProxyEngineType(true, 1, 0)).toBe(1)
+  })
+
+  test('falls back to hidden enhanced mode for missing or invalid config', () => {
+    expect(parseProxyEngineVisible(undefined)).toBe(false)
+    expect(parseProxyEngineVisible('invalid')).toBe(false)
+    expect(parseProxyEngineType(undefined)).toBe(1)
+    expect(parseProxyEngineType('invalid')).toBe(1)
+  })
+
   test('normalizes legacy string plugin options before sending SS config to CBS', () => {
     const form = { ...createDefaultProxyForm(), id: legacySsProxy.id }
 

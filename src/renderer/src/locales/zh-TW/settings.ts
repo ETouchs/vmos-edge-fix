@@ -30,6 +30,11 @@ export default {
   disableHardwareAccel: '停用硬體加速（使用 CPU 渲染）',
   hardwareAccelDesc:
     '當裝置僅有整合顯示卡或顯示卡驅動相容性較差時，啟用硬體加速可能導致畫面異常或穩定性問題，停用後將使用 CPU 進行渲染，穩定性較高，但效能可能有所下降。修改後需重啟用戶端生效。',
+  proxySettings: '代理設定',
+  proxyEngineVisible: '代理引擎顯示',
+  defaultProxyEngine: '預設代理引擎',
+  proxyEngineStandard: '標準模式',
+  proxyEngineEnhanced: '增強模式',
   proxyCheck: '偵測代理',
   checkStrategy: '偵測策略',
   apiKey: 'API Key',

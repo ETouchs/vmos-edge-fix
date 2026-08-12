@@ -22,15 +22,25 @@ export interface ParsedProxy {
   rawConfig?: Record<string, any>
 }
 
-export const createDefaultProxyForm = (): ProxyFormState => ({
+export const createDefaultProxyForm = (engineType = 1): ProxyFormState => ({
   id: '',
   dnsOverProxyDisabled: true,
   udpDisabled: true,
   ipSimulatorDisabled: true,
   isTransferAgent: false,
   transferAgentId: '',
-  engineType: 0
+  engineType: engineType === 0 ? 0 : 1
 })
+
+export const resolveProxyEngineType = (
+  visible: boolean,
+  selectedEngineType: number,
+  defaultEngineType: number
+): number => {
+  const normalizedDefault = defaultEngineType === 0 ? 0 : 1
+  if (!visible) return normalizedDefault
+  return selectedEngineType === 0 ? 0 : 1
+}
 
 const proxyNameMap: Partial<Record<Proxy['protocol'], string>> = {
   vmess: 'vmess',

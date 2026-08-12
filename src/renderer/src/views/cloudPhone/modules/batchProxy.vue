@@ -7,6 +7,13 @@
     :show-close="!isProcessing && !checking"
     @closed="handleClose"
   >
+    <template #header>
+      <span>{{ baseDialogTitle }}</span>
+      <template v-if="isSetMode && !proxyEngineVisible">
+        <span>：</span>
+        <span class="proxy-engine-title-mode">{{ defaultProxyEngineTitle }}</span>
+      </template>
+    </template>
     <section v-if="showExecutionResult" class="results-container">
       <div class="results-header">
         <div>
@@ -84,7 +91,7 @@
         <span>{{ t('cloudPhone.batchProxyDeviceCount', { count: devices.length }) }}</span>
       </div>
 
-      <el-form-item>
+      <el-form-item v-if="proxyEngineVisible">
         <template #label>
           <span class="field-label">
             {{ t('cloudPhone.engineType') }}
@@ -399,7 +406,14 @@ import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { request, buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
-import { CONFIG_KEYS } from '@shared/constant'
+import {
+  CONFIG_KEYS,
+  DEFAULT_PROXY_ENGINE_TYPE,
+  DEFAULT_PROXY_ENGINE_VISIBLE,
+  parseProxyEngineType,
+  parseProxyEngineVisible,
+  type ProxyEngineType
+} from '@shared/constant'
 import { DATA_EVENTS, type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 import ProxyUsageDialog from '@renderer/views/proxy/components/ProxyUsageDialog.vue'
@@ -408,6 +422,7 @@ import {
   buildProxyPayload,
   createDefaultProxyForm,
   parseCustomProxy,
+  resolveProxyEngineType,
   toProxyCheckPayload,
   type ParsedProxy
 } from '../utils/proxyPayload'
@@ -437,6 +452,8 @@ const proxyList = ref<Proxy[]>([])
 const usageDialogRef = ref<InstanceType<typeof ProxyUsageDialog>>()
 const proxyGroups = ref<Group[]>([])
 const proxyForm = ref(createDefaultProxyForm())
+const proxyEngineVisible = ref(DEFAULT_PROXY_ENGINE_VISIBLE)
+const defaultProxyEngineType = ref<ProxyEngineType>(DEFAULT_PROXY_ENGINE_TYPE)
 const checkStrategy = ref('default')
 const testResult = ref<{ success: boolean; data?: any; error?: string } | null>(null)
 const checking = ref(false)
@@ -483,8 +500,18 @@ const handleIpSimulatorChange = (value: boolean) => {
   proxyForm.value.ipSimulatorDisabled = value
   if (!value) isRestart.value = false
 }
-const dialogTitle = computed(() =>
+const baseDialogTitle = computed(() =>
   isSetMode.value ? t('cloudPhone.batchSetProxyTitle') : t('cloudPhone.batchCloseProxyTitle')
+)
+const defaultProxyEngineTitle = computed(() =>
+  defaultProxyEngineType.value === 1
+    ? t('settings.proxyEngineEnhanced')
+    : t('settings.proxyEngineStandard')
+)
+const dialogTitle = computed(() =>
+  isSetMode.value && !proxyEngineVisible.value
+    ? `${baseDialogTitle.value}：${defaultProxyEngineTitle.value}`
+    : baseDialogTitle.value
 )
 const resultTitle = computed(() =>
   isSetMode.value
@@ -554,7 +581,7 @@ const getStatusText = (task: RequestTask) => {
 }
 
 const resetFormState = () => {
-  proxyForm.value = createDefaultProxyForm()
+  proxyForm.value = createDefaultProxyForm(defaultProxyEngineType.value)
   testResult.value = null
   isRestart.value = false
   assignMode.value = 'uniform'
@@ -593,7 +620,7 @@ const handleReset = () => {
 }
 
 const handleAssignModeChange = () => {
-  proxyForm.value = createDefaultProxyForm()
+  proxyForm.value = createDefaultProxyForm(defaultProxyEngineType.value)
   proxyForm.value.ipSimulatorDisabled = false
   isRestart.value = false
   deviceProxyMap.value = {}
@@ -787,7 +814,14 @@ const validateSetForm = () => {
 }
 
 const enqueueSetProxyTasks = () => {
-  const formSnapshot = { ...proxyForm.value }
+  const formSnapshot = {
+    ...proxyForm.value,
+    engineType: resolveProxyEngineType(
+      proxyEngineVisible.value,
+      proxyForm.value.engineType,
+      defaultProxyEngineType.value
+    )
+  }
   const proxySnapshot = [...proxyList.value]
   const proxyMapSnapshot = { ...deviceProxyMap.value }
   const parsedSnapshot = parsedCustomProxy.value ? { ...parsedCustomProxy.value } : null
@@ -978,17 +1012,23 @@ const handleSubmit = () => {
 }
 
 const loadSetModeResources = async () => {
-  const [proxyRes, groupRes, configRes]: any[] = await Promise.all([
-    ipc.invoke(PROXY_EVENTS.GET_PROXIES),
-    ipc.invoke(DATA_EVENTS.GET_GROUPS),
-    ipc.invoke(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE)
-  ])
+  const [proxyRes, groupRes, configRes, engineVisibleRes, defaultEngineTypeRes]: any[] =
+    await Promise.all([
+      ipc.invoke(PROXY_EVENTS.GET_PROXIES),
+      ipc.invoke(DATA_EVENTS.GET_GROUPS),
+      ipc.invoke(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE),
+      ipc.invoke(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_VISIBLE),
+      ipc.invoke(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE)
+    ])
   if (!proxyRes.success) throw new Error(proxyRes.error || t('common.operationFailed'))
   if (!groupRes.success) throw new Error(groupRes.error || t('common.operationFailed'))
   if (!configRes.success) throw new Error(configRes.error || t('common.operationFailed'))
   proxyList.value = proxyRes.data || []
   proxyGroups.value = (groupRes.data || []).filter((group: Group) => group.type === 'proxy')
   checkStrategy.value = configRes.data || 'default'
+  proxyEngineVisible.value = parseProxyEngineVisible(engineVisibleRes.data)
+  defaultProxyEngineType.value = parseProxyEngineType(defaultEngineTypeRes.data)
+  proxyForm.value.engineType = defaultProxyEngineType.value
 }
 
 const refreshProxyUsage = async () => {
@@ -1011,6 +1051,8 @@ const handleCheckStrategyChange = () => {
 
 const init = async (targetMode: Mode, targetDevices: Device[]) => {
   resetExecutionState()
+  proxyEngineVisible.value = DEFAULT_PROXY_ENGINE_VISIBLE
+  defaultProxyEngineType.value = DEFAULT_PROXY_ENGINE_TYPE
   resetFormState()
   mode.value = targetMode
   devices.value = targetDevices
@@ -1213,6 +1255,13 @@ defineExpose({ init })
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.proxy-engine-title-mode {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
 }
 
 .tip-icon {
