@@ -94,6 +94,8 @@ export const API_CONTROL_CONFIG = {
     FILE_LIST: '/file/list',
     /** 导出文件 */
     FILE_EXPORT: '/file/export',
+    /** 扫描媒体文件 */
+    MEDIA_SCAN: '/file/media_scan',
 
     /** 获取api版本 */
     GET_API_VERSION: '/base/version_info',

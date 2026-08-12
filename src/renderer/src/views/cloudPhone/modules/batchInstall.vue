@@ -17,6 +17,7 @@
             drag
             multiple
             v-model:file-list="uploadFileList"
+            :disabled="!isAllTasksCompleted"
             :auto-upload="false"
             :show-file-list="false"
             :accept="allowedExtensions?.map((ext) => `.${ext}`).join(',') || '*/*'"
@@ -26,7 +27,13 @@
               <div class="upload-text">
                 <p class="upload-primary-text">{{ t('cloudPhone.clickUploadOrDragFile') }}</p>
                 <p class="upload-secondary-text">
-                  {{ t('cloudPhone.batchUploadSupported', { formats: allowedExtensions?.map((ext) => `.${ext}`).join(', ') || t('cloudPhone.allFiles') }) }}
+                  {{
+                    t('cloudPhone.batchUploadSupported', {
+                      formats:
+                        allowedExtensions?.map((ext) => `.${ext}`).join(', ') ||
+                        t('cloudPhone.allFiles')
+                    })
+                  }}
                 </p>
               </div>
             </div>
@@ -78,7 +85,10 @@
           </div>
         </div>
         <div v-else>
-          <el-empty :description="t('cloudPhone.selectFileTip', { type: subTitle })" :image-size="120" />
+          <el-empty
+            :description="t('cloudPhone.selectFileTip', { type: subTitle })"
+            :image-size="120"
+          />
         </div>
       </div>
       <!-- 文件列表区域 -->
@@ -88,7 +98,13 @@
             <div class="header-left">
               <span class="list-title">{{ subTitle }}{{ t('cloudPhone.list') }}</span>
             </div>
-            <el-button v-if="tasks.length > 0" link type="danger" size="small" @click="clearAll">
+            <el-button
+              v-if="tasks.length > 0 || workflowPhase === 'checking'"
+              link
+              type="danger"
+              size="small"
+              @click="clearAll"
+            >
               {{ t('common.clearAll') }}
             </el-button>
           </div>
@@ -105,6 +121,15 @@
               <el-icon class="rotating"><Loading /></el-icon>
               {{ t('common.processing') }}: {{ uploadingCount }}
             </span>
+            <span class="stats-item scanning" v-if="workflowPhase === 'scanning'">
+              <el-icon class="rotating"><Loading /></el-icon>
+              {{
+                t('cloudPhone.scanningMediaLibrary', {
+                  completed: mediaScanProgress.completed,
+                  total: mediaScanProgress.total
+                })
+              }}
+            </span>
             <span class="stats-item success" v-if="successCount > 0">
               <el-icon><CircleCheck /></el-icon>
               {{ t('common.success') }}: {{ successCount }}
@@ -112,6 +137,10 @@
             <span class="stats-item error" v-if="errorCount > 0">
               <el-icon><CircleClose /></el-icon>
               {{ t('common.failed') }}: {{ errorCount }}
+            </span>
+            <span class="stats-item scan-warning" v-if="mediaScanWarningCount > 0">
+              <el-icon><WarningFilled /></el-icon>
+              {{ t('cloudPhone.mediaScanFailedCount', { count: mediaScanWarningCount }) }}
             </span>
           </div>
         </div>
@@ -124,6 +153,7 @@
             :class="{
               'status-uploading': task.status === 'uploading',
               'status-pushing': task.status === 'pushing',
+              'status-scanning': isTaskScanning(task),
               'status-success': task.status === 'success',
               'status-error': task.status === 'error',
               'status-waiting': task.status === 'waiting'
@@ -132,13 +162,15 @@
             <!-- 背景进度条 - 移到最下层 -->
             <div
               class="progress-background"
-              v-if="task.status === 'uploading' || task.status === 'pushing'"
+              v-if="
+                task.status === 'uploading' || task.status === 'pushing' || isTaskScanning(task)
+              "
               :style="{
-                background: `linear-gradient(to right, 
-                var(--el-color-primary-alpha-1) 0%, 
-                var(--el-color-primary-alpha-2) ${task.progress * 100 * 0.5}%,
-                var(--el-color-primary-alpha-3) ${task.progress * 100}%, 
-                transparent ${task.progress * 100}%)`
+                background: `linear-gradient(to right,
+                var(--el-color-primary-alpha-1) 0%,
+                var(--el-color-primary-alpha-2) ${getTaskDisplayProgress(task) * 100 * 0.5}%,
+                var(--el-color-primary-alpha-3) ${getTaskDisplayProgress(task) * 100}%,
+                transparent ${getTaskDisplayProgress(task) * 100}%)`
               }"
             ></div>
 
@@ -152,7 +184,13 @@
               <div class="file-info">
                 <div class="file-host-ip">
                   <span class="ip-text">{{ task.hostIp }}</span>
-                  <div v-if="task.status === 'success' && task.meta" class="result-stats">
+                  <div
+                    v-if="
+                      task.status === 'success' &&
+                      (task.meta || getTaskScanState(task).warnings.length > 0)
+                    "
+                    class="result-stats"
+                  >
                     <span v-if="getTaskStats(task).success > 0" class="success-tag">
                       {{ t('cloudPhone.successCount') }} {{ getTaskStats(task).success }}
                     </span>
@@ -164,7 +202,9 @@
                       trigger="hover"
                     >
                       <template #reference>
-                        <span class="fail-tag"> {{ t('cloudPhone.failCount') }} {{ getTaskStats(task).fail }} </span>
+                        <span class="fail-tag">
+                          {{ t('cloudPhone.failCount') }} {{ getTaskStats(task).fail }}
+                        </span>
                       </template>
                       <div class="fail-list">
                         <div
@@ -174,6 +214,33 @@
                         >
                           <span class="device-id">{{ item.id }}</span>
                           <span class="error-msg">{{ item.msg }}</span>
+                        </div>
+                      </div>
+                    </el-popover>
+                    <el-popover
+                      v-if="getTaskScanState(task).warnings.length > 0"
+                      placement="bottom"
+                      :title="t('cloudPhone.mediaScanFailDetails')"
+                      :width="600"
+                      trigger="hover"
+                    >
+                      <template #reference>
+                        <span class="scan-warning-tag">
+                          {{
+                            t('cloudPhone.mediaScanFailedCount', {
+                              count: getTaskScanState(task).warnings.length
+                            })
+                          }}
+                        </span>
+                      </template>
+                      <div class="fail-list">
+                        <div
+                          v-for="(item, idx) in getTaskScanState(task).warnings"
+                          :key="idx"
+                          class="fail-item"
+                        >
+                          <span class="device-id">{{ item.id }}</span>
+                          <span class="error-msg scan-warning-message">{{ item.msg }}</span>
                         </div>
                       </div>
                     </el-popover>
@@ -191,13 +258,25 @@
               <div class="status-info">
                 <div class="status-line">
                   <el-icon
-                    v-if="task.status === 'uploading' || task.status === 'pushing'"
+                    v-if="
+                      task.status === 'uploading' ||
+                      task.status === 'pushing' ||
+                      isTaskScanning(task)
+                    "
                     class="status-icon rotating"
                   >
                     <Loading />
                   </el-icon>
                   <span v-if="task.status === 'uploading'" class="progress-text">
                     {{ (task.progress * 100).toFixed(0) }}%
+                  </span>
+                  <span v-else-if="isTaskScanning(task)" class="status-text status-scanning">
+                    {{
+                      t('cloudPhone.scanningMediaLibrary', {
+                        completed: getTaskScanState(task).completed,
+                        total: getTaskScanState(task).total
+                      })
+                    }}
                   </span>
                   <span v-else class="status-text" :class="`status-${task.status}`">
                     {{ getStatusText(task.status) }}
@@ -240,13 +319,15 @@
       </div>
     </div>
     <template #footer>
-      <el-button @click="visible = false" v-if="isAllTasksCompleted">{{ t('common.cancel') }}</el-button>
+      <el-button @click="visible = false" v-if="isAllTasksCompleted">{{
+        t('common.cancel')
+      }}</el-button>
       <el-button
         type="primary"
         @click="handleInstall"
         :loading="!isAllTasksCompleted"
         :disabled="uploadFileList.length === 0"
-        >{{ isAllTasksCompleted ? (operationType === 'install' ? t('cloudPhone.oneClickInstall') : t('cloudPhone.oneClickUpload')) : (operationType === 'install' ? t('cloudPhone.installing') : t('cloudPhone.uploading')) }}</el-button
+        >{{ primaryButtonText }}</el-button
       >
     </template>
   </vmos-dialog>
@@ -261,15 +342,48 @@ import {
   Loading,
   InfoFilled,
   Clock,
-  Delete
+  Delete,
+  WarningFilled
 } from '@element-plus/icons-vue'
 import { UploadQueue, UploadTask, UploadStatus } from '@renderer/utils/upload'
-import { ref, computed } from 'vue'
-import { ElUpload } from 'element-plus'
+import { ref, computed, reactive } from 'vue'
+import { ElMessage, ElUpload } from 'element-plus'
 import type { UploadFile } from 'element-plus'
 import type { Device } from '@shared/ipc/data.types'
-import { buildApiUrl, API_CONFIG } from '@shared/api'
+import {
+  buildApiUrl,
+  API_CONFIG,
+  API_CONTROL_CONFIG,
+  buildDeviceApiUrl,
+  getErrorMessage,
+  request
+} from '@shared/api'
 import { useI18n } from 'vue-i18n'
+import { buildMediaScanPlan, resolveMediaMime, type MediaScanBatch } from '../utils/batchMediaScan'
+
+type WorkflowPhase = 'idle' | 'checking' | 'uploading' | 'scanning' | 'completed'
+
+interface ScanWarning {
+  id: string
+  msg: string
+}
+
+interface TaskScanState {
+  completed: number
+  total: number
+  warnings: ScanWarning[]
+}
+
+interface VersionCheckResult {
+  device: Device
+  error?: string
+}
+
+const MIN_MEDIA_SCAN_VERSION_CODE = 10400
+const DOWNLOAD_PATH = '/storage/emulated/0/Download'
+const REQUEST_TIMEOUT = 60_000
+const MAX_SCAN_CONCURRENCY = 8
+const EMPTY_SCAN_STATE: TaskScanState = { completed: 0, total: 0, warnings: [] }
 
 const { t } = useI18n()
 
@@ -279,6 +393,12 @@ const operationType = ref<'install' | 'upload'>('install')
 const props = withDefaults(defineProps<{ concurrency?: number }>(), { concurrency: () => 8 })
 
 const targetDevices = ref<Device[]>([])
+const workflowPhase = ref<WorkflowPhase>('idle')
+const taskScanStates = ref<Record<number, TaskScanState>>({})
+const mediaScanProgress = reactive({ completed: 0, total: 0 })
+const activeRequestControllers = new Set<AbortController>()
+const currentRunTaskIds = new Set<number>()
+let workflowRunId = 0
 
 const allowedExtensions = computed(() => {
   return operationType.value === 'install' ? ['apk', 'xapk'] : []
@@ -331,18 +451,50 @@ const uploadingCount = computed(
 )
 const waitingCount = computed(() => tasks.value.filter((t) => t.status === 'waiting').length)
 const errorCount = computed(() => tasks.value.filter((t) => t.status === 'error').length)
+const mediaScanWarningCount = computed(
+  () =>
+    new Set(
+      Object.values(taskScanStates.value).flatMap((state) =>
+        state.warnings.map((warning) => warning.id)
+      )
+    ).size
+)
 
 const title = computed(() => {
   const hostCount = new Set(targetDevices.value.map((device) => device.host_ip)).size
   // 多少主机和云机需要安装文件
-  return operationType.value === 'install' 
+  return operationType.value === 'install'
     ? t('cloudPhone.batchInstallTitle', { hostCount, deviceCount: targetDevices.value.length })
     : t('cloudPhone.batchUploadTitle', { hostCount, deviceCount: targetDevices.value.length })
 })
 
 // 判断所有任务是否都处理完成
 const isAllTasksCompleted = computed(() => {
-  return tasks.value.every((t) => ['success', 'error', 'cancelled'].includes(t.status))
+  const isWorkflowRunning = ['checking', 'uploading', 'scanning'].includes(workflowPhase.value)
+  return (
+    !isWorkflowRunning &&
+    tasks.value.every((task) => ['success', 'error', 'cancelled'].includes(task.status))
+  )
+})
+
+const primaryButtonText = computed(() => {
+  if (workflowPhase.value === 'checking') {
+    return t('cloudPhone.checkingMediaScanCapability')
+  }
+  if (workflowPhase.value === 'scanning') {
+    return t('cloudPhone.scanningMediaLibrary', {
+      completed: mediaScanProgress.completed,
+      total: mediaScanProgress.total
+    })
+  }
+  if (!isAllTasksCompleted.value) {
+    return operationType.value === 'install'
+      ? t('cloudPhone.installing')
+      : t('cloudPhone.uploading')
+  }
+  return operationType.value === 'install'
+    ? t('cloudPhone.oneClickInstall')
+    : t('cloudPhone.oneClickUpload')
 })
 
 const removeTask = (id: number) => {
@@ -361,12 +513,133 @@ const clearAllFiles = () => {
 }
 
 const clearAll = () => {
+  workflowRunId++
+  cancelActiveRequests()
+  workflowPhase.value = 'idle'
+  currentRunTaskIds.clear()
+  resetMediaScanState()
   uploadQueue.clearAllTasks()
   updateTasks()
 }
 
-const handleInstall = () => {
+const getDeviceId = (device: Device): string => device.db_id || device.id || ''
+
+const getDeviceLabel = (device: Device): string =>
+  device.user_name || getDeviceId(device) || t('cloudPhone.unknownDevice')
+
+const runWithConcurrency = async <T,>(
+  items: T[],
+  worker: (item: T) => Promise<void>
+): Promise<void> => {
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, props.concurrency), MAX_SCAN_CONCURRENCY, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++
+        await worker(items[index])
+      }
+    })
+  )
+}
+
+const cancelActiveRequests = () => {
+  activeRequestControllers.forEach((controller) => controller.abort())
+  activeRequestControllers.clear()
+}
+
+const resetMediaScanState = () => {
+  taskScanStates.value = {}
+  mediaScanProgress.completed = 0
+  mediaScanProgress.total = 0
+}
+
+const checkMediaScanCapability = async (runId: number): Promise<VersionCheckResult[]> => {
+  const results: VersionCheckResult[] = []
+
+  await runWithConcurrency(targetDevices.value, async (device) => {
+    const deviceId = getDeviceId(device)
+    const hostIp = device.host_ip || ''
+    if (!deviceId || !hostIp) {
+      results.push({ device, error: t('cloudPhone.mediaScanDeviceInfoMissing') })
+      return
+    }
+
+    const controller = new AbortController()
+    activeRequestControllers.add(controller)
+    try {
+      const url = buildDeviceApiUrl(hostIp, deviceId, API_CONTROL_CONFIG.PATHS.GET_API_VERSION)
+      const response = await request.get(url, undefined, {
+        signal: controller.signal,
+        timeout: REQUEST_TIMEOUT
+      })
+      const versionCode = Number(response?.data?.version_code || 0)
+      if (versionCode < MIN_MEDIA_SCAN_VERSION_CODE) {
+        results.push({
+          device,
+          error: t('cloudPhone.mediaScanVersionTooLow', {
+            version: response?.data?.version_name || versionCode || t('common.unknownError')
+          })
+        })
+      } else {
+        results.push({ device })
+      }
+    } catch (error) {
+      if (runId === workflowRunId) {
+        results.push({
+          device,
+          error: t('cloudPhone.mediaScanVersionCheckFailed', {
+            reason: getErrorMessage(error, t('common.unknownError'))
+          })
+        })
+      }
+    } finally {
+      activeRequestControllers.delete(controller)
+    }
+  })
+
+  return results
+}
+
+const handleInstall = async () => {
   if (!isAllTasksCompleted.value) return
+  const selectedFiles = uploadFileList.value.flatMap((uploadFile) =>
+    uploadFile.raw ? [uploadFile.raw] : []
+  )
+  if (selectedFiles.length === 0) return
+
+  // 清理上一轮已完成结果，避免再次执行时混入旧任务。
+  uploadQueue.clearAllTasks()
+  tasks.value = []
+  currentRunTaskIds.clear()
+  cancelActiveRequests()
+  resetMediaScanState()
+  const runId = ++workflowRunId
+
+  const containsMedia =
+    operationType.value === 'upload' && selectedFiles.some((file) => resolveMediaMime(file))
+  if (containsMedia) {
+    workflowPhase.value = 'checking'
+    const versionResults = await checkMediaScanCapability(runId)
+    if (runId !== workflowRunId) return
+
+    const failedDevices = versionResults.filter((result) => result.error)
+    if (failedDevices.length > 0) {
+      workflowPhase.value = 'idle'
+      ElMessage.error({
+        message: t('cloudPhone.mediaScanCapabilityCheckFailed', {
+          devices: failedDevices
+            .map((result) => `${getDeviceLabel(result.device)}: ${result.error}`)
+            .join('; ')
+        }),
+        duration: 0,
+        showClose: true
+      })
+      return
+    }
+  }
+
+  workflowPhase.value = 'uploading'
   // 设备按主机分组
   const groupedDevices = targetDevices.value.reduce(
     (acc, device) => {
@@ -377,13 +650,14 @@ const handleInstall = () => {
   )
 
   for (const [hostIp, devices] of Object.entries(groupedDevices)) {
-    for (const uploadFile of uploadFileList.value) {
-      if (!uploadFile.raw) continue
+    for (const file of selectedFiles) {
       const formData = new FormData()
-      formData.append('file', uploadFile.raw)
-
-      formData.append('db_ids', devices.map((device) => device.db_id ?? '').join(','))
-      uploadQueue.add({
+      formData.append('file', file)
+      formData.append('db_ids', devices.map(getDeviceId).join(','))
+      if (operationType.value === 'upload') {
+        formData.append('path', DOWNLOAD_PATH)
+      }
+      const task = uploadQueue.add({
         url: buildApiUrl(
           hostIp,
           operationType.value === 'install'
@@ -392,9 +666,113 @@ const handleInstall = () => {
         ),
         hostIp: hostIp ?? '',
         formData,
-        file: uploadFile.raw
+        file
+      })
+      currentRunTaskIds.add(task.id)
+    }
+  }
+
+  if (currentRunTaskIds.size === 0) {
+    workflowPhase.value = 'completed'
+  }
+}
+
+const addTaskScanWarning = (taskId: number, warning: ScanWarning) => {
+  const state = taskScanStates.value[taskId] || {
+    completed: 0,
+    total: 0,
+    warnings: []
+  }
+  state.warnings.push(warning)
+  taskScanStates.value = { ...taskScanStates.value, [taskId]: state }
+}
+
+const completeScanBatch = (batch: MediaScanBatch) => {
+  mediaScanProgress.completed++
+  const taskIds = new Set(batch.items.map((item) => item.taskId))
+  taskIds.forEach((taskId) => {
+    const state = taskScanStates.value[taskId]
+    if (state) state.completed++
+  })
+  taskScanStates.value = { ...taskScanStates.value }
+}
+
+const scanDeviceMedia = async (batch: MediaScanBatch, runId: number) => {
+  const controller = new AbortController()
+  activeRequestControllers.add(controller)
+  try {
+    const url = buildDeviceApiUrl(batch.hostIp, batch.deviceId, API_CONTROL_CONFIG.PATHS.MEDIA_SCAN)
+    await request.post(
+      url,
+      {
+        paths: batch.items.map((item) => item.path),
+        mime_types: batch.items.map((item) => item.mimeType)
+      },
+      { signal: controller.signal, timeout: REQUEST_TIMEOUT }
+    )
+  } catch (error) {
+    if (runId === workflowRunId) {
+      const message = getErrorMessage(error, t('common.unknownError'))
+      new Set(batch.items.map((item) => item.taskId)).forEach((taskId) => {
+        addTaskScanWarning(taskId, { id: batch.deviceId, msg: message })
       })
     }
+  } finally {
+    activeRequestControllers.delete(controller)
+    if (runId === workflowRunId) completeScanBatch(batch)
+  }
+}
+
+const scanUploadedMedia = async (runId: number) => {
+  const currentTasks = tasks.value.filter(
+    (task) => currentRunTaskIds.has(task.id) && task.status === 'success'
+  )
+  const devices = targetDevices.value
+    .map((device) => ({ deviceId: getDeviceId(device), hostIp: device.host_ip || '' }))
+    .filter((device) => device.deviceId && device.hostIp)
+  const plan = buildMediaScanPlan(
+    currentTasks.map((task) => ({
+      taskId: task.id,
+      hostIp: task.hostIp,
+      file: task.file,
+      results: task.meta
+    })),
+    devices
+  )
+
+  const initialStates: Record<number, TaskScanState> = {}
+  Object.entries(plan.taskTotals).forEach(([taskId, total]) => {
+    initialStates[Number(taskId)] = { completed: 0, total, warnings: [] }
+  })
+  taskScanStates.value = initialStates
+  plan.warnings.forEach((warning) => {
+    addTaskScanWarning(warning.taskId, {
+      id: warning.deviceId,
+      msg: t('cloudPhone.mediaScanMissingUploadResult')
+    })
+  })
+
+  mediaScanProgress.completed = 0
+  mediaScanProgress.total = plan.batches.length
+  if (plan.batches.length === 0) {
+    workflowPhase.value = 'completed'
+    showMediaScanWarningIfNeeded()
+    return
+  }
+
+  workflowPhase.value = 'scanning'
+  await runWithConcurrency(plan.batches, (batch) => scanDeviceMedia(batch, runId))
+  if (runId !== workflowRunId) return
+
+  workflowPhase.value = 'completed'
+  showMediaScanWarningIfNeeded()
+}
+
+const showMediaScanWarningIfNeeded = () => {
+  if (mediaScanWarningCount.value > 0) {
+    ElMessage.warning(
+      t('cloudPhone.mediaScanCompletedWithWarnings', { count: mediaScanWarningCount.value })
+    )
   }
 }
 
@@ -418,6 +796,20 @@ const getTaskStats = (task: UploadTask) => {
   })
 
   return result
+}
+
+const getTaskScanState = (task: UploadTask): TaskScanState =>
+  taskScanStates.value[task.id] || EMPTY_SCAN_STATE
+
+const isTaskScanning = (task: UploadTask): boolean => {
+  const state = getTaskScanState(task)
+  return workflowPhase.value === 'scanning' && state.total > 0 && state.completed < state.total
+}
+
+const getTaskDisplayProgress = (task: UploadTask): number => {
+  if (!isTaskScanning(task)) return task.progress
+  const state = getTaskScanState(task)
+  return state.total > 0 ? state.completed / state.total : 0
 }
 
 // 更新任务列表
@@ -449,6 +841,7 @@ const getStatusText = (status: UploadStatus): string => {
 
 // 获取图标组件
 const getIconComponent = (task: UploadTask) => {
+  if (isTaskScanning(task)) return Loading
   switch (task.status) {
     case 'uploading':
     case 'pushing':
@@ -466,6 +859,7 @@ const getIconComponent = (task: UploadTask) => {
 
 // 获取图标样式类
 const getIconClass = (task: UploadTask) => {
+  if (isTaskScanning(task)) return 'icon-uploading'
   switch (task.status) {
     case 'uploading':
     case 'pushing':
@@ -487,9 +881,20 @@ uploadQueue.on('status', () => {
 
 uploadQueue.on('finish', () => {
   updateTasks()
+  if (workflowPhase.value !== 'uploading') return
+  if (operationType.value === 'install') {
+    workflowPhase.value = 'completed'
+    return
+  }
+  void scanUploadedMedia(workflowRunId)
 })
 
 const handleClose = () => {
+  workflowRunId++
+  cancelActiveRequests()
+  workflowPhase.value = 'idle'
+  currentRunTaskIds.clear()
+  resetMediaScanState()
   targetDevices.value = []
   tasks.value = []
   uploadQueue.clearAllTasks()
@@ -499,6 +904,7 @@ const handleClose = () => {
 const init = (devices: Device[], type: 'install' | 'upload') => {
   targetDevices.value = devices
   operationType.value = type
+  workflowPhase.value = 'idle'
   visible.value = true
 }
 
@@ -852,6 +1258,14 @@ defineExpose({
           }
         }
 
+        &.scanning {
+          color: var(--el-color-primary);
+          background: var(--el-color-primary-light-9);
+          .el-icon {
+            color: var(--el-color-primary);
+          }
+        }
+
         &.success {
           color: var(--el-color-success);
           background: var(--el-color-primary-light-9);
@@ -865,6 +1279,14 @@ defineExpose({
           background: var(--el-color-danger-light-9);
           .el-icon {
             color: var(--el-color-danger);
+          }
+        }
+
+        &.scan-warning {
+          color: var(--el-color-warning);
+          background: var(--el-color-warning-light-9);
+          .el-icon {
+            color: var(--el-color-warning);
           }
         }
       }
@@ -899,7 +1321,8 @@ defineExpose({
   }
 
   &.status-uploading,
-  &.status-pushing {
+  &.status-pushing,
+  &.status-scanning {
     border-color: var(--el-color-primary-light-6);
   }
 
@@ -1017,6 +1440,18 @@ defineExpose({
             text-decoration: underline;
           }
         }
+
+        .scan-warning-tag {
+          color: var(--el-color-warning);
+          background: var(--el-color-warning-light-9);
+          padding: 0 4px;
+          border-radius: 4px;
+          font-size: 11px;
+          cursor: pointer;
+          &:hover {
+            text-decoration: underline;
+          }
+        }
       }
     }
 
@@ -1084,7 +1519,8 @@ defineExpose({
         }
 
         &.status-uploading,
-        &.status-pushing {
+        &.status-pushing,
+        &.status-scanning {
           color: var(--el-color-primary);
         }
 
@@ -1198,6 +1634,10 @@ defineExpose({
       flex: 1;
       text-align: right;
       word-break: break-all;
+
+      &.scan-warning-message {
+        color: var(--el-color-warning);
+      }
     }
   }
 }

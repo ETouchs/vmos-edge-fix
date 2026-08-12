@@ -465,6 +465,18 @@ export default {
   oneClickUpload: 'One-Click Upload',
   installing: 'Installing...',
   uploading: 'Uploading...',
+  checkingMediaScanCapability: 'Checking media scan capability...',
+  scanningMediaLibrary: 'Scanning media library {completed}/{total}',
+  mediaScanFailedCount: 'Scan failed {count}',
+  mediaScanFailDetails: 'Media Scan Failure Details',
+  mediaScanDeviceInfoMissing: 'Missing host address or device ID',
+  mediaScanVersionTooLow: 'Control API version {version} is lower than 1.0.4',
+  mediaScanVersionCheckFailed: 'Version check failed: {reason}',
+  mediaScanCapabilityCheckFailed:
+    'The following devices do not support media scanning. Upload was not started: {devices}',
+  mediaScanMissingUploadResult:
+    'The upload API did not return a result for this device, so scanning was skipped',
+  mediaScanCompletedWithWarnings: 'Upload completed with media scan warnings on {count} device(s)',
   noHost: 'No Host',
   noFile: 'No File',
   list: 'List',

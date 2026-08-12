@@ -96,6 +96,10 @@ export default {
   windowTitleMaster: 'VMOS Edge - {name} (主控)',
   fileList: '文件列表',
   maxConcurrentUpload: '最大支持同时上传 {count} 个文件',
+  scanningMediaLibrary: '扫描媒体库 {completed}/{total}',
+  mediaScanFailedCount: '扫描失败 {count}',
+  uploadSuccessMediaScanFailed: '上传成功，媒体库扫描失败',
+  mediaScanCapabilityCheckFailed: '媒体扫描能力检查失败，未开始上传：{reason}',
   online: '在线',
   appName: 'VMOS Edge',
   // 多媒体推流相关

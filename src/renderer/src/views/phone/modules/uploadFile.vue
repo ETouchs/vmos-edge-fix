@@ -22,7 +22,13 @@
           <div class="upload-text">
             <p class="upload-primary-text">{{ t('cloudPhone.clickUploadOrDragFile') }}</p>
             <p class="upload-secondary-text">
-              {{ t('cloudPhone.batchUploadSupported', { formats: allowedExtensions?.map((ext) => `.${ext}`).join(', ') || t('cloudPhone.allFiles') }) }}
+              {{
+                t('cloudPhone.batchUploadSupported', {
+                  formats:
+                    allowedExtensions?.map((ext) => `.${ext}`).join(', ') ||
+                    t('cloudPhone.allFiles')
+                })
+              }}
             </p>
           </div>
         </div>
@@ -53,6 +59,10 @@
               <el-icon class="rotating"><Loading /></el-icon>
               {{ t('common.processing') }}: {{ uploadingCount }}
             </span>
+            <span class="stats-item scanning" v-if="scanningCount > 0">
+              <el-icon class="rotating"><Loading /></el-icon>
+              {{ t('phone.scanningMediaLibrary', { completed: 0, total: 1 }) }}
+            </span>
             <span class="stats-item success" v-if="successCount > 0">
               <el-icon><CircleCheck /></el-icon>
               {{ t('common.success') }}: {{ successCount }}
@@ -60,6 +70,10 @@
             <span class="stats-item error" v-if="errorCount > 0">
               <el-icon><CircleClose /></el-icon>
               {{ t('common.failed') }}: {{ errorCount }}
+            </span>
+            <span class="stats-item scan-warning" v-if="scanWarningCount > 0">
+              <el-icon><WarningFilled /></el-icon>
+              {{ t('phone.mediaScanFailedCount', { count: scanWarningCount }) }}
             </span>
           </div>
         </div>
@@ -77,6 +91,8 @@
           :class="{
             'status-uploading': task.status === 'uploading',
             'status-pushing': task.status === 'pushing',
+            'status-scanning': isTaskScanning(task),
+            'status-scan-warning': Boolean(getTaskScanWarning(task)),
             'status-success': task.status === 'success',
             'status-error': task.status === 'error',
             'status-waiting': task.status === 'waiting'
@@ -85,12 +101,12 @@
           <!-- 背景进度条 - 移到最下层 -->
           <div
             class="progress-background"
-            v-if="task.status === 'uploading' || task.status === 'pushing'"
+            v-if="task.status === 'uploading' || task.status === 'pushing' || isTaskScanning(task)"
             :style="{
-              background: `linear-gradient(to right, 
-                var(--el-color-primary-alpha-1) 0%, 
+              background: `linear-gradient(to right,
+                var(--el-color-primary-alpha-1) 0%,
                 var(--el-color-primary-alpha-2) ${task.progress * 100 * 0.5}%,
-                var(--el-color-primary-alpha-3) ${task.progress * 100}%, 
+                var(--el-color-primary-alpha-3) ${task.progress * 100}%,
                 transparent ${task.progress * 100}%)`
             }"
           ></div>
@@ -113,13 +129,32 @@
             <div class="status-info">
               <div class="status-line">
                 <el-icon
-                  v-if="task.status === 'uploading' || task.status === 'pushing'"
+                  v-if="
+                    task.status === 'uploading' || task.status === 'pushing' || isTaskScanning(task)
+                  "
                   class="status-icon rotating"
                 >
                   <Loading />
                 </el-icon>
                 <span v-if="task.status === 'uploading'" class="progress-text">
                   {{ (task.progress * 100).toFixed(0) }}%
+                </span>
+                <span v-else-if="isTaskScanning(task)" class="status-text status-scanning">
+                  {{ t('phone.scanningMediaLibrary', { completed: 0, total: 1 }) }}
+                </span>
+                <span v-else-if="getTaskScanWarning(task)" class="status-text status-scan-warning">
+                  {{ t('phone.uploadSuccessMediaScanFailed') }}
+                  <el-tooltip placement="left" effect="dark" trigger="click">
+                    <template #content>
+                      <div
+                        class="error-info-content"
+                        style="max-width: 300px; max-height: 200px; overflow-y: auto"
+                      >
+                        <p>{{ getTaskScanWarning(task) }}</p>
+                      </div>
+                    </template>
+                    <el-icon class="error-info-icon"><WarningFilled /></el-icon>
+                  </el-tooltip>
                 </span>
                 <span v-else class="status-text" :class="`status-${task.status}`">
                   {{ getStatusText(task.status) }}
@@ -173,12 +208,26 @@ import {
   Loading,
   InfoFilled,
   Clock,
-  Delete
+  Delete,
+  WarningFilled
 } from '@element-plus/icons-vue'
 import { UploadQueue, UploadTask, UploadStatus } from '@renderer/utils/upload'
-import { ref, computed } from 'vue'
-import { ElUpload } from 'element-plus'
+import { ref, computed, onBeforeUnmount } from 'vue'
+import { ElMessage, ElUpload } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { API_CONTROL_CONFIG, buildDeviceApiUrl, getErrorMessage, request } from '@shared/api'
+import { buildMediaScanPath, resolveMediaMime } from '../../cloudPhone/utils/batchMediaScan'
+
+type TaskScanStatus = 'scanning' | 'warning'
+
+interface TaskScanState {
+  status: TaskScanStatus
+  error?: string
+}
+
+const MIN_MEDIA_SCAN_VERSION_CODE = 10400
+const DOWNLOAD_PATH = '/storage/emulated/0/Download'
+const REQUEST_TIMEOUT = 60_000
 
 const { t } = useI18n()
 
@@ -190,16 +239,25 @@ const props = withDefaults(
     concurrency?: number
     title?: string
     url: string
+    scanMedia?: boolean
   }>(),
   {
     allowedExtensions: () => [],
     concurrency: () => 1,
-    title: () => 'App Upload'
+    title: () => 'App Upload',
+    scanMedia: false
   }
 )
 
 const uploadQueue = new UploadQueue({ concurrency: props.concurrency ?? 3 })
 const tasks = ref<UploadTask[]>([])
+const taskScanStates = ref<Record<number, TaskScanState>>({})
+const activeRequestControllers = new Set<AbortController>()
+const handledSuccessTaskIds = new Set<number>()
+let capabilityPromise: Promise<void> | null = null
+let capabilityKey = ''
+let workflowRunId = 0
+let scanningRunId: number | null = null
 
 const uploadRef = ref<InstanceType<typeof ElUpload>>()
 
@@ -242,12 +300,76 @@ const uploadingCount = computed(
 )
 const waitingCount = computed(() => tasks.value.filter((t) => t.status === 'waiting').length)
 const errorCount = computed(() => tasks.value.filter((t) => t.status === 'error').length)
+const scanningCount = computed(
+  () => Object.values(taskScanStates.value).filter((state) => state.status === 'scanning').length
+)
+const scanWarningCount = computed(() =>
+  Object.values(taskScanStates.value).some((state) => state.status === 'warning') ? 1 : 0
+)
 
-const beforeUpload = (file: any) => {
+const ensureMediaScanCapability = async (): Promise<void> => {
+  const nextKey = `${props.host}:${props.deviceId}`
+  if (capabilityKey !== nextKey) {
+    capabilityKey = nextKey
+    capabilityPromise = null
+  }
+  if (capabilityPromise) return capabilityPromise
+
+  capabilityPromise = (async () => {
+    if (!props.host || !props.deviceId) {
+      throw new Error(t('cloudPhone.mediaScanDeviceInfoMissing'))
+    }
+    const controller = new AbortController()
+    activeRequestControllers.add(controller)
+    try {
+      const url = buildDeviceApiUrl(
+        props.host,
+        props.deviceId,
+        API_CONTROL_CONFIG.PATHS.GET_API_VERSION
+      )
+      const response = await request.get(url, undefined, {
+        signal: controller.signal,
+        timeout: REQUEST_TIMEOUT
+      })
+      const versionCode = Number(response?.data?.version_code || 0)
+      if (versionCode < MIN_MEDIA_SCAN_VERSION_CODE) {
+        throw new Error(
+          t('cloudPhone.mediaScanVersionTooLow', {
+            version: response?.data?.version_name || versionCode || t('common.unknownError')
+          })
+        )
+      }
+    } finally {
+      activeRequestControllers.delete(controller)
+    }
+  })().catch((error) => {
+    capabilityPromise = null
+    throw error
+  })
+
+  return capabilityPromise
+}
+
+const beforeUpload = async (file: File) => {
+  const runId = workflowRunId
   if (props.allowedExtensions && props.allowedExtensions.length > 0) {
     const fileName = file.name
     const fileExtension = fileName.slice(((fileName.lastIndexOf('.') - 1) >>> 0) + 2).toLowerCase()
     if (!props.allowedExtensions.includes(fileExtension)) {
+      return false
+    }
+  }
+
+  if (props.scanMedia && resolveMediaMime(file)) {
+    try {
+      await ensureMediaScanCapability()
+    } catch (error) {
+      if (runId !== workflowRunId) return false
+      ElMessage.error(
+        t('phone.mediaScanCapabilityCheckFailed', {
+          reason: getErrorMessage(error, t('common.unknownError'))
+        })
+      )
       return false
     }
   }
@@ -260,6 +382,11 @@ const removeTask = (id: number) => {
 }
 
 const clearAll = () => {
+  workflowRunId++
+  cancelActiveRequests()
+  taskScanStates.value = {}
+  handledSuccessTaskIds.clear()
+  scanningRunId = null
   uploadQueue.clearAllTasks()
   updateTasks()
 }
@@ -270,6 +397,7 @@ const customUploadRequest = (options: any) => {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('db_ids', props.deviceId)
+    if (props.scanMedia) formData.append('path', DOWNLOAD_PATH)
     uploadQueue.add({
       url: props.url,
       hostIp: props.host,
@@ -283,6 +411,78 @@ const customUploadRequest = (options: any) => {
     uploadRef.value?.clearFiles()
   })
 }
+
+const cancelActiveRequests = () => {
+  activeRequestControllers.forEach((controller) => controller.abort())
+  activeRequestControllers.clear()
+}
+
+const scanPendingMedia = async (runId: number) => {
+  if (!props.scanMedia || runId !== workflowRunId || scanningRunId === runId) return
+  const pendingTasks = uploadQueue
+    .getTasks()
+    .filter(
+      (task) =>
+        task.status === 'success' &&
+        !handledSuccessTaskIds.has(task.id) &&
+        Boolean(resolveMediaMime(task.file))
+    )
+  if (pendingTasks.length === 0) return
+
+  pendingTasks.forEach((task) => handledSuccessTaskIds.add(task.id))
+  taskScanStates.value = pendingTasks.reduce(
+    (states, task) => ({ ...states, [task.id]: { status: 'scanning' as const } }),
+    { ...taskScanStates.value }
+  )
+  scanningRunId = runId
+  const controller = new AbortController()
+  activeRequestControllers.add(controller)
+  try {
+    const url = buildDeviceApiUrl(props.host, props.deviceId, API_CONTROL_CONFIG.PATHS.MEDIA_SCAN)
+    await request.post(
+      url,
+      {
+        paths: pendingTasks.map((task) => buildMediaScanPath(task.file.name)),
+        mime_types: pendingTasks.map((task) => resolveMediaMime(task.file) as string)
+      },
+      { signal: controller.signal, timeout: REQUEST_TIMEOUT }
+    )
+    if (runId === workflowRunId) {
+      const nextStates = { ...taskScanStates.value }
+      pendingTasks.forEach((task) => delete nextStates[task.id])
+      taskScanStates.value = nextStates
+    }
+  } catch (error) {
+    if (runId === workflowRunId) {
+      const errorMessage = `${props.deviceId}: ${getErrorMessage(error, t('common.unknownError'))}`
+      taskScanStates.value = pendingTasks.reduce(
+        (states, task) => ({
+          ...states,
+          [task.id]: {
+            status: 'warning' as const,
+            error: errorMessage
+          }
+        }),
+        { ...taskScanStates.value }
+      )
+      ElMessage.warning(t('phone.uploadSuccessMediaScanFailed'))
+    }
+  } finally {
+    activeRequestControllers.delete(controller)
+    if (scanningRunId === runId) {
+      scanningRunId = null
+      if (runId === workflowRunId) void scanPendingMedia(runId)
+    }
+  }
+}
+
+const getTaskScanWarning = (task: UploadTask): string => {
+  const state = taskScanStates.value[task.id]
+  return state?.status === 'warning' ? state.error || t('common.unknownError') : ''
+}
+
+const isTaskScanning = (task: UploadTask): boolean =>
+  taskScanStates.value[task.id]?.status === 'scanning'
 
 // 更新任务列表
 const updateTasks = () => {
@@ -313,6 +513,8 @@ const getStatusText = (status: UploadStatus): string => {
 
 // 获取图标组件
 const getIconComponent = (task: UploadTask) => {
+  if (isTaskScanning(task)) return Loading
+  if (getTaskScanWarning(task)) return WarningFilled
   switch (task.status) {
     case 'uploading':
     case 'pushing':
@@ -330,6 +532,8 @@ const getIconComponent = (task: UploadTask) => {
 
 // 获取图标样式类
 const getIconClass = (task: UploadTask) => {
+  if (isTaskScanning(task)) return 'icon-uploading'
+  if (getTaskScanWarning(task)) return 'icon-warning'
   switch (task.status) {
     case 'uploading':
     case 'pushing':
@@ -351,6 +555,14 @@ uploadQueue.on('status', () => {
 
 uploadQueue.on('finish', () => {
   updateTasks()
+  void scanPendingMedia(workflowRunId)
+})
+
+onBeforeUnmount(() => {
+  workflowRunId++
+  cancelActiveRequests()
+  scanningRunId = null
+  uploadQueue.clearAllTasks()
 })
 </script>
 
@@ -568,6 +780,14 @@ uploadQueue.on('finish', () => {
           }
         }
 
+        &.scanning {
+          color: var(--el-color-primary);
+          background: var(--el-color-primary-light-9);
+          .el-icon {
+            color: var(--el-color-primary);
+          }
+        }
+
         &.success {
           color: var(--el-color-success);
           background: var(--el-color-primary-light-9);
@@ -581,6 +801,14 @@ uploadQueue.on('finish', () => {
           background: var(--el-color-danger-light-9);
           .el-icon {
             color: var(--el-color-danger);
+          }
+        }
+
+        &.scan-warning {
+          color: var(--el-color-warning);
+          background: var(--el-color-warning-light-9);
+          .el-icon {
+            color: var(--el-color-warning);
           }
         }
       }
@@ -622,6 +850,16 @@ uploadQueue.on('finish', () => {
   &.status-success {
     border-color: var(--el-color-success-light-7);
     background: var(--el-color-success-light-9);
+  }
+
+  &.status-scanning {
+    border-color: var(--el-color-primary-light-6);
+    background: var(--el-color-primary-light-9);
+  }
+
+  &.status-scan-warning {
+    border-color: var(--el-color-warning-light-7);
+    background: var(--el-color-warning-light-9);
   }
 
   &.status-error {
@@ -689,6 +927,10 @@ uploadQueue.on('finish', () => {
 
       &.icon-error {
         color: var(--el-color-danger);
+      }
+
+      &.icon-warning {
+        color: var(--el-color-warning);
       }
 
       &.icon-waiting {
@@ -773,6 +1015,14 @@ uploadQueue.on('finish', () => {
 
         &.status-error {
           color: var(--el-color-danger);
+        }
+
+        &.status-scanning {
+          color: var(--el-color-primary);
+        }
+
+        &.status-scan-warning {
+          color: var(--el-color-warning);
         }
 
         .error-info-icon {

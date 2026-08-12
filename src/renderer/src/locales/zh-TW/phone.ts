@@ -93,6 +93,10 @@ export default {
   windowTitleMaster: 'VMOS Edge - {name} (主控)',
   fileList: '檔案列表',
   maxConcurrentUpload: '最大支援同時上傳 {count} 個檔案',
+  scanningMediaLibrary: '掃描媒體庫 {completed}/{total}',
+  mediaScanFailedCount: '掃描失敗 {count}',
+  uploadSuccessMediaScanFailed: '上傳成功，媒體庫掃描失敗',
+  mediaScanCapabilityCheckFailed: '媒體掃描能力檢查失敗，未開始上傳：{reason}',
   online: '線上',
   appName: 'VMOS Edge',
   multimedia: {
