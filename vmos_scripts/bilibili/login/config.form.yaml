@@ -194,31 +194,22 @@ groups:
         maximum: 30
         step: 0.5
         unit: 秒
-      - path: sms.poll_attempts
-        label: 单号轮询次数
-        description: 单个号码最多查询短信状态的总次数，必须与轮询间隔共同覆盖总硬超时。
-        type: integer
-        widget: number
-        minimum: 1
-        maximum: 600
-        step: 1
-        unit: 次
-      - path: sms.activation_timeout
-        label: 单号总硬超时
-        description: 单个号码等待短信的总时限，包含请求、轮询间隔和同号重发。
+      - path: sms.round_timeout
+        label: 单轮等待时限
+        description: 每轮独立等待验证码的时限；重发后的验证码处理和倒计时确认不计入下一轮。
         type: number
         widget: number
-        minimum: 120
+        minimum: 60
         maximum: 600
         step: 1
         unit: 秒
       - path: sms.verification_round_limit
         label: 验证轮数
-        description: 单个号码最多发码轮数；只有 STATUS_WAIT_RESEND 才允许第二轮。
+        description: 单个号码最多发码轮数；每轮完整等待结束后才决定取消、重发或转人工。
         type: integer
         widget: number
         minimum: 1
-        maximum: 2
+        maximum: 5
         step: 1
         unit: 轮
       - path: sms.number_retry_limit

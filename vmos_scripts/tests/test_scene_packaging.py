@@ -101,8 +101,8 @@ class ScenePackagingTest(unittest.TestCase):
             names = set(archive.namelist())
             manifest = json.loads(archive.read("manifest.json"))
             self.assertEqual(manifest["name"], "BI站接码登录")
-            self.assertEqual(manifest["version"], "2.2.0")
-            self.assertEqual(manifest["configVersion"], 4)
+            self.assertEqual(manifest["version"], "2.3.0")
+            self.assertEqual(manifest["configVersion"], 6)
             self.assertEqual(
                 manifest["validationHook"],
                 "payload/bilibili/login/validate_hook.py",

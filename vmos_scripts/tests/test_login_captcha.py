@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from bilibili.login.helper import (
     ActivationLease,
+    CancellationDecision,
     GrizzlySmsClient,
     SliderCaptchaDetector,
     SmsActivation,
@@ -40,9 +41,8 @@ class LoginCaptchaTest(unittest.TestCase):
         self.assertEqual(config.navigation.birthday_year_range, (1989, 1998))
         self.assertEqual(config.sms.max_price, 1)
         self.assertEqual(config.sms.poll_interval, 1)
-        self.assertEqual(config.sms.poll_attempts, 131)
-        self.assertEqual(config.sms.activation_timeout, 130)
-        self.assertEqual(config.sms.verification_round_limit, 2)
+        self.assertEqual(config.sms.round_timeout, 60)
+        self.assertEqual(config.sms.verification_round_limit, 5)
         self.assertEqual(config.sms.number_retry_limit, 1)
 
     def test_config_rejects_nonfinite_waits_and_unbounded_retry_counts(self) -> None:
@@ -50,11 +50,10 @@ class LoginCaptchaTest(unittest.TestCase):
             encoding="utf-8"
         )
         cases = (
-            ("activation_timeout: 130", "activation_timeout: .inf"),
-            ("poll_attempts: 131", "poll_attempts: 601"),
-            ("poll_attempts: 131", "poll_attempts: 120"),
-            ("activation_timeout: 130", "activation_timeout: 119"),
-            ("verification_round_limit: 2", "verification_round_limit: 3"),
+            ("round_timeout: 60", "round_timeout: .inf"),
+            ("round_timeout: 60", "round_timeout: 59"),
+            ("round_timeout: 60", "round_timeout: 601"),
+            ("verification_round_limit: 5", "verification_round_limit: 6"),
             ("number_retry_limit: 1", "number_retry_limit: 4"),
             ("max_attempts: 5", "max_attempts: 21"),
             ("country_scroll_limit: 200", "country_scroll_limit: 501"),
@@ -432,6 +431,7 @@ class GrizzlySmsClientTest(unittest.TestCase):
 
     def test_set_status_requires_response_for_the_requested_transition(self) -> None:
         cases = (
+            (-1, "ACCESS_CANCEL"),
             (1, "ACCESS_READY"),
             (3, "ACCESS_RETRY_GET"),
             (6, "ACCESS_ACTIVATION"),
@@ -474,10 +474,48 @@ class GrizzlySmsClientTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "workflow failed"):
                 with ActivationLease(self.client, activation):
                     raise RuntimeError("workflow failed")
-            status.assert_called_once_with("12345", 8)
+            self.assertEqual(
+                [call.args[1] for call in status.call_args_list],
+                [-1, 8],
+            )
         output = "\n".join(logs.output)
-        self.assertIn("action=cancel", output)
+        self.assertIn("action=cancel_both", output)
         self.assertIn("RuntimeError: workflow failed", output)
+
+    def test_dual_cancel_merges_success_denial_and_uncertainty(self) -> None:
+        activation = SmsActivation("12345", "66812345678")
+        cases = (
+            (
+                ["ACCESS_CANCEL", "EARLY_CANCEL_DENIED"],
+                CancellationDecision.CONFIRMED,
+            ),
+            (
+                ["EARLY_CANCEL_DENIED", "EARLY_CANCEL_DENIED"],
+                CancellationDecision.RETRY_ALLOWED,
+            ),
+            (
+                [RuntimeError("timeout"), "EARLY_CANCEL_DENIED"],
+                CancellationDecision.MANUAL,
+            ),
+            (
+                ["NO_ACTIVATION", "EARLY_CANCEL_DENIED"],
+                CancellationDecision.MANUAL,
+            ),
+        )
+        for responses, expected in cases:
+            with self.subTest(expected=expected):
+                lease = ActivationLease(self.client, activation)
+                with patch.object(
+                    self.client,
+                    "set_status",
+                    side_effect=responses,
+                ) as status:
+                    result = lease.cancel_both("test")
+                self.assertEqual(result.decision, expected)
+                self.assertEqual(
+                    [call.args[1] for call in status.call_args_list],
+                    [-1, 8],
+                )
 
     def test_finish_request_failure_never_falls_back_to_cancel(self) -> None:
         activation = SmsActivation("12345", "66812345678")

@@ -2,9 +2,9 @@ schema_version: 1
 id: bilibili.login
 name: BI站接码登录
 description: 自动完成 B 站首次启动、国家选择、Grizzly 接码、图形验证码和短信登录流程
-version: 2.2.0
+version: 2.3.0
 sdk_version: 1.0.0
-config_version: 4
+config_version: 6
 
 python: ">=3.10"
 entry: bilibili/login/main.py

@@ -18,10 +18,9 @@ MAX_CAPTCHA_SWIPE_DURATION_MS = 10_000
 MAX_CAPTCHA_CLICK_JITTER = 100
 MAX_SMS_REQUEST_TIMEOUT = 60.0
 MAX_SMS_POLL_INTERVAL = 30.0
-MAX_SMS_POLL_ATTEMPTS = 600
-MIN_SMS_ACTIVATION_TIMEOUT = 120.0
-MAX_SMS_ACTIVATION_TIMEOUT = 600.0
-MAX_SMS_VERIFICATION_ROUNDS = 2
+MIN_SMS_ROUND_TIMEOUT = 60.0
+MAX_SMS_ROUND_TIMEOUT = 600.0
+MAX_SMS_VERIFICATION_ROUNDS = 5
 MAX_SMS_NUMBER_RETRIES = 3
 
 
@@ -74,8 +73,7 @@ class SmsConfig:
     max_price: float
     request_timeout: float
     poll_interval: float
-    poll_attempts: int
-    activation_timeout: float
+    round_timeout: float
     verification_round_limit: int
     number_retry_limit: int
 
@@ -319,8 +317,7 @@ def load_config(path: Path) -> LoginConfig:
             "max_price",
             "request_timeout",
             "poll_interval",
-            "poll_attempts",
-            "activation_timeout",
+            "round_timeout",
             "verification_round_limit",
             "number_retry_limit",
         },
@@ -330,8 +327,7 @@ def load_config(path: Path) -> LoginConfig:
         _number(sms_data, "max_price", "sms"),
         _number(sms_data, "request_timeout", "sms"),
         _number(sms_data, "poll_interval", "sms"),
-        _int(sms_data, "poll_attempts", "sms"),
-        _number(sms_data, "activation_timeout", "sms"),
+        _number(sms_data, "round_timeout", "sms"),
         _int(sms_data, "verification_round_limit", "sms"),
         _int(sms_data, "number_retry_limit", "sms"),
     )
@@ -345,27 +341,18 @@ def load_config(path: Path) -> LoginConfig:
         raise RuntimeError(
             f"sms.poll_interval 必须在 0 到 {MAX_SMS_POLL_INTERVAL:g} 秒之间"
         )
-    if not 1 <= sms.poll_attempts <= MAX_SMS_POLL_ATTEMPTS:
-        raise RuntimeError(
-            f"sms.poll_attempts 必须在 1 到 {MAX_SMS_POLL_ATTEMPTS} 之间"
-        )
     if not (
-        MIN_SMS_ACTIVATION_TIMEOUT
-        <= sms.activation_timeout
-        <= MAX_SMS_ACTIVATION_TIMEOUT
+        MIN_SMS_ROUND_TIMEOUT
+        <= sms.round_timeout
+        <= MAX_SMS_ROUND_TIMEOUT
     ):
         raise RuntimeError(
-            "sms.activation_timeout 必须在 "
-            f"{MIN_SMS_ACTIVATION_TIMEOUT:g} 到 "
-            f"{MAX_SMS_ACTIVATION_TIMEOUT:g} 秒之间"
+            "sms.round_timeout 必须在 "
+            f"{MIN_SMS_ROUND_TIMEOUT:g} 到 "
+            f"{MAX_SMS_ROUND_TIMEOUT:g} 秒之间"
         )
-    if sms.poll_interval > sms.activation_timeout:
-        raise RuntimeError("sms.poll_interval 不能大于 sms.activation_timeout")
-    if (sms.poll_attempts - 1) * sms.poll_interval < sms.activation_timeout:
-        raise RuntimeError(
-            "sms.poll_attempts 和 sms.poll_interval 必须覆盖完整的 "
-            "sms.activation_timeout；首次状态查询会立即执行"
-        )
+    if sms.poll_interval > sms.round_timeout:
+        raise RuntimeError("sms.poll_interval 不能大于 sms.round_timeout")
     if not 1 <= sms.verification_round_limit <= MAX_SMS_VERIFICATION_ROUNDS:
         raise RuntimeError(
             "sms.verification_round_limit 必须在 1 到 "

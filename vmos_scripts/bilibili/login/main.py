@@ -130,16 +130,16 @@ def run(config: LoginConfig, runtime_device: RuntimeDevice) -> int:
     device = ControlApiClient(device_base_url, runtime_device.request_timeout)
     logging.info(
         "启动 BI 站接码登录：device_base_url=%s country=%s country_code=%s "
-        "service=zs dry_run=%s number_total=%d sms_rounds=%d poll_attempts=%d "
-        "activation_timeout=%.1fs max_price=%.4f",
+        "service=zs dry_run=%s number_total=%d sms_rounds=%d "
+        "round_timeout=%.1fs poll_interval=%.1fs max_price=%.4f",
         device_base_url,
         country.name,
         country.code,
         config.execution.dry_run,
         config.sms.number_retry_limit + 1,
         config.sms.verification_round_limit,
-        config.sms.poll_attempts,
-        config.sms.activation_timeout,
+        config.sms.round_timeout,
+        config.sms.poll_interval,
         config.sms.max_price,
     )
     workflow = LoginWorkflow(

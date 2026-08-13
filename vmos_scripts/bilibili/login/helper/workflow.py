@@ -32,6 +32,7 @@ from vmos_helper import ControlApiClient
 from .config import LoginConfig
 from .sms import (
     ActivationLease,
+    CancellationDecision,
     GrizzlySmsRequestError,
     GrizzlySmsClient,
     SmsCountry,
@@ -66,8 +67,8 @@ LOGIN_SUCCESS_MARKERS = (
 )
 LANGUAGE_MARKER = {"text": ".*Match app language.*"}
 LANGUAGE_ACTION = {"text": ".*Enable.*"}
-PRIVACY_MARKER = {"text": ".*(?:Welcome to|用户协议与隐私).*"}
-PRIVACY_ACTION = {"text": ".*(?:Accept|同意并继续).*"}
+PRIVACY_MARKER = {"resource_id": "tv.danmaku.bili:id/privacy_info"}
+PRIVACY_ACTION = {"resource_id": "tv.danmaku.bili:id/agree"}
 TRANSLATION_MARKER = {"text": ".*Auto-Translation.*"}
 TRANSLATION_ACTION = {"text": ".*Start.*"}
 BIRTHDAY_MARKER = {"text": ".*your birthday.*"}
@@ -78,8 +79,10 @@ COUNTRY_CONFIRM_ATTEMPTS = 3
 SMS_SUBMIT_STABILIZE_DELAY = 2.0
 LOGIN_RESULT_ACTIVITY_ATTEMPTS = 3
 LOGIN_RESULT_ACTIVITY_INTERVAL = 2.0
-SMS_SEND_CONFIRM_ATTEMPTS = 2
+SMS_SEND_CONFIRM_ATTEMPTS = 5
 SMS_SEND_CONFIRM_INTERVAL = 2.0
+SMS_RESEND_READY_ATTEMPTS = 5
+SMS_RESEND_READY_INTERVAL = 1.0
 BILIBILI_FULLSCREEN_LOGIN_ACTIVITY = (
     "tv.danmaku.bili.fullscreen.FullscreenLoginActivity"
 )
@@ -114,6 +117,12 @@ class LoginPageSnapshot:
 
 class SmsCostRiskError(RuntimeError):
     """短信可能已发送但无法安全确认；必须停止任务，禁止自动换号。"""
+
+
+class SmsManualInterventionRequired(SmsCostRiskError):
+    """自动化已停止并把当前激活完整交给用户。"""
+
+    manual_handoff = True
 
 
 class SmsCountdownEvidenceUnavailable(RuntimeError):
@@ -198,13 +207,17 @@ class LoginWorkflow:
                         activation.activation_id,
                     )
                     self._confirm_sms_countdown()
+                    first_round_started_at = time.monotonic()
                     LOGGER.info(
                         "登录激活阶段：activation_id=%s "
                         "stage=sms_send_confirmed next=set_ready",
                         activation.activation_id,
                     )
                     lease.ready()
-                    code = self._receive_sms_code(lease)
+                    code = self._receive_sms_code(
+                        lease,
+                        first_round_started_at=first_round_started_at,
+                    )
                     LOGGER.info(
                         "登录激活阶段：activation_id=%s "
                         "stage=sms_code_received next=submit_code code_length=%d",
@@ -233,13 +246,15 @@ class LoginWorkflow:
             except SmsCostRiskError as exc:
                 LOGGER.error(
                     "登录激活因计费风险停止：number_attempt=%d/%d "
-                    "activation_id=%s terminal_recorded=%s error=%s",
+                    "activation_id=%s terminal_state=%s error=%s",
                     number_index + 1,
                     total_numbers,
                     activation.activation_id,
-                    lease.closed,
+                    lease.state.value,
                     exc,
                 )
+                if isinstance(exc, SmsManualInterventionRequired):
+                    raise
                 if not lease.closed:
                     raise SmsCostRiskError(
                         f"{exc}；activation_id={activation.activation_id} 的取消状态也未确认，"
@@ -325,8 +340,7 @@ class LoginWorkflow:
                 self._wait(self.config.navigation.page_delay, "等待语言弹窗关闭")
                 continue
             if state is LoginPageState.PRIVACY_PROMPT:
-                self._click_required(PRIVACY_ACTION, "用户协议与隐私")
-                self._wait(self.config.navigation.page_delay, "等待隐私弹窗关闭")
+                self._accept_privacy_prompt()
                 continue
             if state is LoginPageState.TRANSLATION_PROMPT:
                 self._click_required(TRANSLATION_ACTION, "自动翻译")
@@ -400,6 +414,23 @@ class LoginWorkflow:
         if not self.device.click_node(selector, self.config.navigation.node_wait_timeout):
             raise RuntimeError(f"已识别{label}页面，但对应按钮点击失败")
         LOGGER.info("登录页面状态迁移动作完成：action=%s", label)
+
+    def _accept_privacy_prompt(self) -> None:
+        """点击唯一的隐私接受按钮，并确认弹窗已真正关闭。"""
+        if not self.device.click_node(
+            PRIVACY_ACTION,
+            self.config.navigation.node_wait_timeout,
+        ):
+            raise RuntimeError(
+                "已识别用户协议与隐私页面，但接受按钮点击失败"
+            )
+        LOGGER.info("隐私弹窗接受按钮点击接口已执行")
+        self._wait(self.config.navigation.page_delay, "等待隐私弹窗关闭")
+        if self.device.query_nodes(PRIVACY_MARKER):
+            raise RuntimeError(
+                "隐私弹窗接受按钮点击接口已执行，但隐私弹窗未关闭"
+            )
+        LOGGER.info("登录页面状态迁移动作完成：action=用户协议与隐私")
 
     def _select_birthday(self) -> None:
         """从页面默认值一月一日 2000 年滚动到随机合法生日。"""
@@ -735,18 +766,24 @@ class LoginWorkflow:
             lines = run_ocr(image, self.config.ocr.min_score, self.ocr_engine)
             texts = [line.text for line in lines]
             captcha_type = self._captcha_type(texts)
+            failure_marker = self._captcha_failure_marker(texts)
+            transition_marker = self._captcha_transition_marker(texts)
+            captcha_overlay_visible = (
+                captcha_type is not None
+                or failure_marker is not None
+                or transition_marker is not None
+            )
             self._log_ocr_diagnostics(
                 f"登录验证码页面 attempt={attempt}/{self.config.captcha.max_attempts}",
                 lines,
             )
-            if captcha_type is None and (
+            if not captcha_overlay_visible and (
                 self.device.query_nodes(GET_CODE) or self.device.query_nodes(CODE_INPUT)
             ):
                 LOGGER.info("图形验证码已结束，短信验证码输入页已出现")
                 return
 
-            failure_marker = self._captcha_failure_marker(texts)
-            if captcha_type is CaptchaType.CLICK and failure_marker is not None:
+            if failure_marker is not None:
                 # 失败页上的 1/2/3 是上一轮点击标记，会污染候选检测和视觉匹配；
                 # 失败文案比小号数字稳定，命中后只等待页面刷新，绝不把当前图送给模型。
                 LOGGER.warning(
@@ -758,6 +795,17 @@ class LoginWorkflow:
                 self._wait(
                     self.config.navigation.page_delay,
                     "等待失败验证码页面刷新后重新截图",
+                )
+                continue
+            if transition_marker is not None:
+                LOGGER.info(
+                    "验证码页面仍处于过渡态，本轮不点击：marker=%r retry_after=%.1fs",
+                    transition_marker,
+                    self.config.navigation.page_delay,
+                )
+                self._wait(
+                    self.config.navigation.page_delay,
+                    "等待验证码过渡态结束后重新截图",
                 )
                 continue
             LOGGER.info(
@@ -773,7 +821,26 @@ class LoginWorkflow:
             else:
                 LOGGER.warning("当前截图未识别为受支持验证码，本轮不点击")
             self._wait(self.config.navigation.page_delay, "等待验证码业务结果")
-        if self.device.query_nodes(GET_CODE) or self.device.query_nodes(CODE_INPUT):
+
+        # 最后一次验证码动作后页面仍可能在等待期间完成迁移；必须用新截图确认，
+        # 不能沿用动作前的覆盖层状态而把已成功进入短信页误判为次数耗尽。
+        final_image = self.device.screenshot_png()
+        final_lines = run_ocr(
+            final_image,
+            self.config.ocr.min_score,
+            self.ocr_engine,
+        )
+        final_texts = [line.text for line in final_lines]
+        final_overlay_visible = (
+            self._captcha_type(final_texts) is not None
+            or self._captcha_failure_marker(final_texts) is not None
+            or self._captcha_transition_marker(final_texts) is not None
+        )
+        self._log_ocr_diagnostics("登录验证码页面最终迁移确认", final_lines)
+        if not final_overlay_visible and (
+            self.device.query_nodes(GET_CODE) or self.device.query_nodes(CODE_INPUT)
+        ):
+            LOGGER.info("最后一次验证码动作后已确认进入短信验证码页面")
             return
         raise RuntimeError("图形验证码处理次数已用尽，仍未进入短信验证码页面")
 
@@ -796,6 +863,12 @@ class LoginWorkflow:
             ),
             None,
         )
+
+    @staticmethod
+    def _captcha_transition_marker(texts: list[str]) -> str | None:
+        """识别会遮挡底层短信节点的 Loading/验证中过渡层。"""
+        pattern = re.compile(r"(?:\bloading\b|\bverifying\b|\bplease\s*wait\b|加载中|验证中)", re.I)
+        return next((text for text in texts if pattern.search(text)), None)
 
     def _submit_click_captcha(self, image: bytes, width: int, height: int) -> None:
         result = self.captcha_solver.solve(image, CaptchaType.CLICK)
@@ -881,9 +954,9 @@ class LoginWorkflow:
                 include_ocr=True,
             )
         except SmsCountdownEvidenceUnavailable as exc:
-            raise SmsCostRiskError(
+            raise SmsManualInterventionRequired(
                 "发送前无法确认当前是否已有短信倒计时，"
-                "为避免重复扣费已停止任务"
+                "为避免重复扣费已停止全部自动操作并交由用户处理"
             ) from exc
         if countdown_exists:
             LOGGER.info("短信发送倒计时已出现，号码已被 B 站接受")
@@ -891,7 +964,7 @@ class LoginWorkflow:
         self._click_and_confirm_sms_send("发送验证码")
 
     def _click_and_confirm_sms_send(self, action: str) -> None:
-        """最多点击一次并始终做动作后确认，不以接口返回值推断是否发送。"""
+        """点击一次后重跑完整验证码状态机，再只读确认短信倒计时。"""
         try:
             clicked = self.device.click_node(GET_CODE)
         except RuntimeError as exc:
@@ -908,10 +981,28 @@ class LoginWorkflow:
                     "%s按钮未确认执行，不重复点击并转入只读确认",
                     action,
                 )
-        self._confirm_sms_send_after_click(action)
+        try:
+            self._wait(
+                self.config.navigation.page_delay,
+                f"等待{action}后的页面迁移",
+            )
+            self._handle_captcha_until_sms_page()
+            self._confirm_sms_send_after_click(action)
+        except SmsManualInterventionRequired:
+            raise
+        except Exception as exc:
+            LOGGER.error(
+                "%s 后的完整页面状态确认失败，停止自动操作并交由用户处理: %s",
+                action,
+                exc,
+            )
+            raise SmsManualInterventionRequired(
+                f"{action}可能已生效，但点击后的完整页面状态确认失败；"
+                "已停止全部自动操作并交由用户处理"
+            ) from exc
 
     def _confirm_sms_send_after_click(self, action: str) -> None:
-        """点击后两次只读确认倒计时，避免无障碍树瞬时为空导致重复扣费。"""
+        """点击后最多五次重跑完整页面识别并只读确认倒计时。"""
         evidence_errors: list[str] = []
         for attempt in range(1, SMS_SEND_CONFIRM_ATTEMPTS + 1):
             self._wait(
@@ -919,6 +1010,9 @@ class LoginWorkflow:
                 f"等待{action}倒计时确认：attempt={attempt}",
             )
             try:
+                # 验证码可能晚于第一次页面迁移确认出现；每次倒计时检查前都重新
+                # 执行完整状态机，避免只轮询倒计时而漏掉延迟的点选/滑块验证码。
+                self._handle_captcha_until_sms_page()
                 confirmed = self._has_sms_countdown(
                     f"{action}后 attempt={attempt}/{SMS_SEND_CONFIRM_ATTEMPTS}",
                     include_ocr=True,
@@ -955,9 +1049,10 @@ class LoginWorkflow:
             if evidence_errors
             else ""
         )
-        raise SmsCostRiskError(
-            f"{action}可能已生效，但两次只读确认均未取得短信倒计时，"
-            f"为避免重复发码或自动换号已停止任务{detail}"
+        raise SmsManualInterventionRequired(
+            f"{action}后连续 {SMS_SEND_CONFIRM_ATTEMPTS} 次仍未发现短信倒计时，"
+            "判定发送确认失败；已停止全部自动操作，请用户自行确认页面和短信状态"
+            f"{detail}"
         )
 
     def _has_sms_countdown(
@@ -1022,212 +1117,223 @@ class LoginWorkflow:
             raise SmsCountdownEvidenceUnavailable("; ".join(evidence_errors))
         return matched
 
-    def _receive_sms_code(self, lease: ActivationLease) -> str:
-        """在单号码总时限内轮询；仅响应平台明确的重发状态一次。"""
-        started = time.monotonic()
-        resend_count = 0
-        resend_budget_exhausted_logged = False
-        charge_evidence_seen = False
-        wait_retry_logged = False
+    def _receive_sms_code(
+        self,
+        lease: ActivationLease,
+        *,
+        first_round_started_at: float | None = None,
+    ) -> str:
+        """按独立轮次轮询验证码，并在轮末执行确定性的取消/重发决策。"""
+        round_limit = self.config.sms.verification_round_limit
         LOGGER.info(
-            "开始等待短信验证码：activation_id=%s attempts=%d "
-            "activation_timeout=%.1fs poll_interval=%.1fs send_round_limit=%d",
+            "开始等待短信验证码：activation_id=%s round_limit=%d "
+            "round_timeout=%.1fs poll_interval=%.1fs",
             lease.activation.activation_id,
-            self.config.sms.poll_attempts,
-            self.config.sms.activation_timeout,
+            round_limit,
+            self.config.sms.round_timeout,
             self.config.sms.poll_interval,
-            self.config.sms.verification_round_limit,
         )
-        for poll_index in range(self.config.sms.poll_attempts):
-            elapsed = time.monotonic() - started
-            remaining = self.config.sms.activation_timeout - elapsed
-            if remaining <= 0:
-                LOGGER.info(
-                    "单号码短信等待已达总硬超时：elapsed=%.3fs timeout=%.3fs "
-                    "activation_id=%s poll=%d/%d resend_count=%d",
-                    elapsed,
-                    self.config.sms.activation_timeout,
-                    lease.activation.activation_id,
-                    poll_index,
-                    self.config.sms.poll_attempts,
-                    resend_count,
+        for round_index in range(1, round_limit + 1):
+            LOGGER.info(
+                "开始短信轮询轮次：activation_id=%s round=%d/%d timeout=%.1fs",
+                lease.activation.activation_id,
+                round_index,
+                round_limit,
+                self.config.sms.round_timeout,
+            )
+            code = self._poll_sms_round(
+                lease,
+                round_index,
+                round_limit,
+                started_at=first_round_started_at if round_index == 1 else None,
+            )
+            if code is not None:
+                return code
+
+            if not self._wait_for_resend_ready(round_index, round_limit):
+                reason = (
+                    f"第 {round_index}/{round_limit} 轮结束后连续 "
+                    f"{SMS_RESEND_READY_ATTEMPTS} 次未发现可点击的 resend"
                 )
-                break
-            request_timeout = min(self.config.sms.request_timeout, remaining)
+                lease.handoff_manual(reason)
+                raise SmsManualInterventionRequired(reason)
+
+            cancellation = lease.cancel_both(
+                f"第 {round_index}/{round_limit} 轮等待 {self.config.sms.round_timeout:g} 秒仍无码"
+            )
+            LOGGER.info(
+                "轮末双取消合并决策：activation_id=%s round=%d/%d "
+                "decision=%s reason=%s",
+                lease.activation.activation_id,
+                round_index,
+                round_limit,
+                cancellation.decision.value,
+                cancellation.reason,
+            )
+            if cancellation.decision is CancellationDecision.CONFIRMED:
+                raise RuntimeError(
+                    f"第 {round_index}/{round_limit} 轮仍无码且取消已确认"
+                )
+            if cancellation.decision is CancellationDecision.MANUAL:
+                reason = (
+                    f"第 {round_index}/{round_limit} 轮双取消结果不确定："
+                    f"{cancellation.reason}"
+                )
+                lease.handoff_manual(reason)
+                raise SmsManualInterventionRequired(reason)
+            if round_index >= round_limit:
+                reason = (
+                    f"第 {round_index}/{round_limit} 轮仍无码，双取消均被明确拒绝；"
+                    "已达到同号轮次上限，不再重发"
+                )
+                lease.handoff_manual(reason)
+                raise SmsManualInterventionRequired(reason)
+
+            try:
+                lease.retry()
+            except RuntimeError as exc:
+                reason = "Grizzly status=3 未精确返回 ACCESS_RETRY_GET，禁止点击 resend"
+                lease.handoff_manual(reason)
+                raise SmsManualInterventionRequired(reason) from exc
+            self._click_and_confirm_sms_send("重新发送验证码")
+            LOGGER.info(
+                "重发后的倒计时已确认，下一轮从此刻开始计时："
+                "activation_id=%s next_round=%d/%d",
+                lease.activation.activation_id,
+                round_index + 1,
+                round_limit,
+            )
+        raise AssertionError("短信验证码轮次状态机异常退出")
+
+    def _poll_sms_round(
+        self,
+        lease: ActivationLease,
+        round_index: int,
+        round_limit: int,
+        *,
+        started_at: float | None = None,
+    ) -> str | None:
+        """在本轮独立时限内轮询；所有等待态只表示继续等待。"""
+        started = time.monotonic() if started_at is None else started_at
+        poll_index = 0
+        while True:
+            elapsed = time.monotonic() - started
+            remaining = self.config.sms.round_timeout - elapsed
+            if remaining <= 0:
+                LOGGER.warning(
+                    "短信轮次等待结束：activation_id=%s round=%d/%d "
+                    "elapsed=%.3fs polls=%d",
+                    lease.activation.activation_id,
+                    round_index,
+                    round_limit,
+                    elapsed,
+                    poll_index,
+                )
+                return None
+            poll_index += 1
             try:
                 status = self.sms_client.get_status(
                     lease.activation.activation_id,
-                    timeout=request_timeout,
+                    timeout=min(self.config.sms.request_timeout, remaining),
                 )
             except GrizzlySmsRequestError as exc:
-                elapsed = time.monotonic() - started
-                if elapsed >= self.config.sms.activation_timeout:
-                    LOGGER.info(
-                        "短信状态查询在单号码硬超时边界结束："
-                        "activation_id=%s elapsed=%.3fs error=%s",
-                        lease.activation.activation_id,
-                        elapsed,
-                        exc,
-                    )
-                    break
                 LOGGER.warning(
-                    "短信状态查询暂时失败，保留当前号码继续轮询："
-                    "activation_id=%s poll=%d/%d elapsed=%.3fs "
-                    "remaining=%.3fs error=%s",
+                    "短信状态查询暂时失败，本轮继续：activation_id=%s "
+                    "round=%d/%d poll=%d remaining=%.3fs error=%s",
                     lease.activation.activation_id,
-                    poll_index + 1,
-                    self.config.sms.poll_attempts,
-                    elapsed,
-                    self.config.sms.activation_timeout - elapsed,
+                    round_index,
+                    round_limit,
+                    poll_index,
+                    remaining,
                     exc,
                 )
-                remaining = self.config.sms.activation_timeout - elapsed
-                if poll_index + 1 < self.config.sms.poll_attempts and remaining > 0:
-                    self._wait(
-                        min(self.config.sms.poll_interval, remaining),
-                        "短信状态查询失败后等待重试",
-                    )
-                continue
             except RuntimeError as exc:
-                if charge_evidence_seen:
-                    raise SmsCostRiskError(
-                        "Grizzly 已出现可能计费的验证码证据，随后状态查询失败；"
-                        "禁止取消后自动换号"
-                    ) from exc
-                raise
-
-            upper = status.upper()
-            status_label = _sms_status_label(status)
-            if upper.startswith("STATUS_OK:"):
-                code = status.split(":", 1)[1].strip()
-                charge_evidence_seen = True
-                LOGGER.info(
-                    "Grizzly 已返回短信验证码状态：activation_id=%s "
-                    "code_length=%d next=finish_activation",
+                reason = f"短信状态返回无法安全解释，已停止自动操作：{exc}"
+                lease.handoff_manual(reason)
+                raise SmsManualInterventionRequired(reason) from exc
+            else:
+                upper = status.upper()
+                if upper.startswith("STATUS_OK:"):
+                    code = status.split(":", 1)[1].strip()
+                    try:
+                        lease.finish("Grizzly 已返回短信验证码，号码可能已经计费")
+                    except RuntimeError as exc:
+                        LOGGER.error(
+                            "Grizzly 激活完成状态未确认，但继续提交已收到的验证码："
+                            "activation_id=%s error=%s",
+                            lease.activation.activation_id,
+                            exc,
+                        )
+                    if re.fullmatch(r"\d{4,8}", code) is None:
+                        raise SmsCostRiskError(
+                            "Grizzly 已返回 STATUS_OK，但验证码不是 4 到 8 位数字"
+                        )
+                    return code
+                if upper == "STATUS_CANCEL":
+                    lease.mark_cancelled("getStatus 返回 STATUS_CANCEL")
+                    raise RuntimeError("Grizzly SMS 激活已被取消")
+                if not (
+                    upper in {"STATUS_WAIT_CODE", "STATUS_WAIT_RESEND"}
+                    or upper.startswith("STATUS_WAIT_RETRY:")
+                ):
+                    reason = f"未知 Grizzly SMS 激活状态：{_sms_status_label(status)}"
+                    lease.handoff_manual(reason)
+                    raise SmsManualInterventionRequired(reason)
+                LOGGER.debug(
+                    "等待短信验证码：activation_id=%s round=%d/%d poll=%d "
+                    "remaining=%.3fs status=%s",
                     lease.activation.activation_id,
-                    len(code),
+                    round_index,
+                    round_limit,
+                    poll_index,
+                    remaining,
+                    _sms_status_label(status),
                 )
-                try:
-                    lease.finish("Grizzly 已返回短信验证码，号码可能已经计费")
-                except RuntimeError as exc:
-                    # 完成请求的响应未知不能阻断验证码提交，也绝不能再发送取消。
-                    LOGGER.error(
-                        "Grizzly 激活完成状态未确认，但将继续提交已收到的验证码；"
-                        "activation_id=%s error=%s",
-                        lease.activation.activation_id,
-                        exc,
-                    )
-                if re.fullmatch(r"\d{4,8}", code) is None:
-                    raise SmsCostRiskError(
-                        "Grizzly 已返回 STATUS_OK，号码可能已经计费，"
-                        "但 B 站验证码不是 4 到 8 位数字，禁止自动换号"
-                    )
-                return code
-            if upper == "STATUS_CANCEL":
-                if charge_evidence_seen:
-                    raise SmsCostRiskError(
-                        "Grizzly 已出现可能计费的验证码证据，随后返回 STATUS_CANCEL；"
-                        "禁止自动换号"
-                    )
-                raise RuntimeError("Grizzly SMS 激活已被取消")
-            if upper == "STATUS_WAIT_RESEND":
-                allowed_resends = self.config.sms.verification_round_limit - 1
-                if resend_count >= allowed_resends:
-                    log_method = (
-                        LOGGER.debug
-                        if resend_budget_exhausted_logged
-                        else LOGGER.warning
-                    )
-                    log_method(
-                        "Grizzly SMS 仍要求重新发码，但同号重发预算已用尽；"
-                        "只读等待且不再点击：activation_id=%s poll=%d/%d "
-                        "resend_count=%d allowed_resends=%d remaining=%.3fs",
-                        lease.activation.activation_id,
-                        poll_index + 1,
-                        self.config.sms.poll_attempts,
-                        resend_count,
-                        allowed_resends,
-                        remaining,
-                    )
-                    resend_budget_exhausted_logged = True
-                else:
-                    LOGGER.info(
-                        "Grizzly SMS 明确要求重新发码，执行唯一一次受控同号重发："
-                        "activation_id=%s poll=%d/%d resend=%d/%d remaining=%.3fs",
-                        lease.activation.activation_id,
-                        poll_index + 1,
-                        self.config.sms.poll_attempts,
-                        resend_count + 1,
-                        allowed_resends,
-                        remaining,
-                    )
-                    lease.retry()
-                    self._click_and_confirm_sms_send("重新发送验证码")
-                    resend_count += 1
-            elif upper.startswith("STATUS_WAIT_RETRY:"):
-                charge_evidence_seen = True
-                if not wait_retry_logged:
-                    LOGGER.warning(
-                        "Grizzly 返回需修正的历史验证码状态，号码可能已经计费；"
-                        "继续只读等待最终码且禁止超时后自动换号："
-                        "activation_id=%s poll=%d/%d status=%s",
-                        lease.activation.activation_id,
-                        poll_index + 1,
-                        self.config.sms.poll_attempts,
-                        status_label,
-                    )
-                    wait_retry_logged = True
-            elif upper != "STATUS_WAIT_CODE":
-                if charge_evidence_seen:
-                    raise SmsCostRiskError(
-                        "Grizzly 已出现可能计费的验证码证据，随后返回未知状态；"
-                        "禁止自动换号"
-                    )
-                raise RuntimeError(
-                    f"未知 Grizzly SMS 激活状态：{status_label}"
+            remaining = self.config.sms.round_timeout - (time.monotonic() - started)
+            if remaining > 0:
+                self._wait(
+                    min(self.config.sms.poll_interval, remaining),
+                    "等待下一次短信状态查询",
                 )
 
-            LOGGER.debug(
-                "等待短信验证码：activation_id=%s poll=%d/%d "
-                "send_round=%d/%d remaining=%.3fs status=%s",
-                lease.activation.activation_id,
-                poll_index + 1,
-                self.config.sms.poll_attempts,
-                resend_count + 1,
-                self.config.sms.verification_round_limit,
-                remaining,
-                status_label,
-            )
-            if poll_index + 1 >= self.config.sms.poll_attempts:
-                continue
-            remaining = self.config.sms.activation_timeout - (
-                time.monotonic() - started
-            )
-            if remaining <= 0:
-                continue
-            self._wait(
-                min(self.config.sms.poll_interval, remaining),
-                "等待下一次短信状态查询",
-            )
-        elapsed = time.monotonic() - started
-        LOGGER.warning(
-            "单号码短信等待结束：activation_id=%s elapsed=%.3fs "
-            "timeout=%.3fs polls_limit=%d resend_count=%d "
-            "charge_evidence=%s next=%s",
-            lease.activation.activation_id,
-            elapsed,
-            self.config.sms.activation_timeout,
-            self.config.sms.poll_attempts,
-            resend_count,
-            charge_evidence_seen,
-            "stop_without_number_change" if charge_evidence_seen else "cancel_activation",
+    def _wait_for_resend_ready(self, round_index: int, round_limit: int) -> bool:
+        """轮末每秒只读检查 resend，最多五次且不做任何点击。"""
+        pattern = re.compile(
+            r"^(?:getcode|resend(?:verification)?code|重新(?:发送|获取)验证码|获取验证码)$",
+            re.I,
         )
-        if charge_evidence_seen:
-            raise SmsCostRiskError(
-                "Grizzly 曾返回已收到或需修正验证码的状态，号码可能已经计费；"
-                "等待结束后禁止自动换号"
+        for attempt in range(1, SMS_RESEND_READY_ATTEMPTS + 1):
+            try:
+                nodes = self.device.query_nodes(GET_CODE)
+            except RuntimeError as exc:
+                nodes = []
+                LOGGER.warning(
+                    "resend 节点查询失败，仅继续只读检查：attempt=%d/%d error=%s",
+                    attempt,
+                    SMS_RESEND_READY_ATTEMPTS,
+                    exc,
+                )
+            available = any(
+                pattern.fullmatch(
+                    re.sub(r"\s+", "", str(node.get("text", ""))).casefold()
+                )
+                and node.get("clickable", True) is not False
+                and node.get("enabled", True) is not False
+                for node in nodes
             )
-        raise RuntimeError("单号码短信验证码总等待时限或轮询次数已用尽")
+            LOGGER.debug(
+                "轮末 resend 只读检查：round=%d/%d attempt=%d/%d available=%s",
+                round_index,
+                round_limit,
+                attempt,
+                SMS_RESEND_READY_ATTEMPTS,
+                available,
+            )
+            if available:
+                return True
+            if attempt < SMS_RESEND_READY_ATTEMPTS:
+                self._wait(SMS_RESEND_READY_INTERVAL, "等待 resend 按钮可用")
+        return False
 
     @classmethod
     def _log_ocr_diagnostics(cls, stage: str, lines: list[Any]) -> None:

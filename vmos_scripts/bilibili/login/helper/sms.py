@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import certifi
@@ -36,6 +37,65 @@ ERROR_PREFIXES = (
 
 class GrizzlySmsRequestError(RuntimeError):
     """Grizzly HTTP 请求未完成；调用方可在业务时限内安全重试。"""
+
+
+class GrizzlySmsResponseError(RuntimeError):
+    """Grizzly 已明确返回业务错误，响应内容可用于安全分支判断。"""
+
+    def __init__(self, action: str, response: str) -> None:
+        self.action = action
+        self.response = response
+        super().__init__(f"Grizzly SMS {action} 返回错误：{response}")
+
+
+class GrizzlyStatusUpdateError(RuntimeError):
+    """setStatus 已收到明确响应，但响应没有确认目标状态。"""
+
+    def __init__(self, status: int, expected: str, actual: str) -> None:
+        self.status = status
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            "Grizzly SMS setStatus 未确认目标状态："
+            f"status={status} expected={expected} actual={actual[:120]}"
+        )
+
+
+class ActivationLeaseState(str, Enum):
+    """激活租约的自动化处置状态。"""
+
+    OPEN = "open"
+    CLOSED = "closed"
+    MANUAL = "manual"
+
+
+class CancellationDecision(str, Enum):
+    """双取消请求合并后的唯一允许决策。"""
+
+    CONFIRMED = "confirmed"
+    RETRY_ALLOWED = "retry_allowed"
+    MANUAL = "manual"
+
+
+@dataclass(frozen=True)
+class StatusUpdateAttempt:
+    """一次 setStatus 调用的结构化结果。"""
+
+    status: int
+    expected_response: str
+    response: str | None
+    error: str | None
+    certain: bool
+    confirmed: bool
+
+
+@dataclass(frozen=True)
+class CancellationResult:
+    """状态 -1 与 8 两次取消请求的合并结果。"""
+
+    decision: CancellationDecision
+    attempts: tuple[StatusUpdateAttempt, StatusUpdateAttempt]
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -166,7 +226,7 @@ class GrizzlySmsClient:
         if not text:
             raise RuntimeError(f"Grizzly SMS {action} 返回空响应")
         if text.upper().startswith(ERROR_PREFIXES):
-            raise RuntimeError(f"Grizzly SMS {action} 返回错误：{text}")
+            raise GrizzlySmsResponseError(action, text)
         LOGGER.debug("Grizzly SMS 调用成功：action=%s response_length=%d", action, len(text))
         return text
 
@@ -276,6 +336,7 @@ class GrizzlySmsClient:
     ) -> str:
         """更新激活状态，并严格匹配该动作唯一允许的确认响应。"""
         expected_responses = {
+            -1: "ACCESS_CANCEL",
             1: "ACCESS_READY",
             3: "ACCESS_RETRY_GET",
             6: "ACCESS_ACTIVATION",
@@ -305,10 +366,7 @@ class GrizzlySmsClient:
             raw[:120],
         )
         if raw != expected:
-            raise RuntimeError(
-                "Grizzly SMS setStatus 未确认目标状态："
-                f"status={status} expected={expected} actual={raw[:120]}"
-            )
+            raise GrizzlyStatusUpdateError(status, expected, raw)
         LOGGER.info(
             "Grizzly SMS 激活状态更新成功：activation_id=%s status=%d response=%s",
             activation_id,
@@ -319,19 +377,25 @@ class GrizzlySmsClient:
 
 
 class ActivationLease:
-    """确保激活号码在成功时完成、失败或中断时尽力取消。"""
+    """守护单个激活号码，并阻止人工接管后的隐式自动操作。"""
 
     def __init__(self, client: GrizzlySmsClient, activation: SmsActivation) -> None:
         self.client = client
         self.activation = activation
-        self._closed = False
+        self._state = ActivationLeaseState.OPEN
         self._lock = threading.Lock()
 
     @property
     def closed(self) -> bool:
         """返回激活是否已经确认取消，或已记录不可逆的完成意图。"""
         with self._lock:
-            return self._closed
+            return self._state is ActivationLeaseState.CLOSED
+
+    @property
+    def state(self) -> ActivationLeaseState:
+        """返回当前租约状态，供工作流区分已关闭与人工接管。"""
+        with self._lock:
+            return self._state
 
     def ready(self) -> None:
         """通知服务当前号码已经触发短信发送。"""
@@ -348,9 +412,9 @@ class ActivationLease:
         可避免响应超时后 ``__exit__`` 又发送相反的状态 8。
         """
         with self._lock:
-            if self._closed:
+            if self._state is not ActivationLeaseState.OPEN:
                 return
-            self._closed = True
+            self._state = ActivationLeaseState.CLOSED
             LOGGER.info(
                 "Grizzly SMS 激活终结决策：activation_id=%s action=finish "
                 "status=6 reason=%s",
@@ -359,25 +423,143 @@ class ActivationLease:
             )
         self.client.set_status(self.activation.activation_id, 6)
 
-    def cancel(self, reason: str = "激活租约未完成") -> None:
-        """取消尚未完成的激活；取消失败由调用方记录但不覆盖原始异常。"""
+    def mark_cancelled(self, reason: str) -> None:
+        """记录 getStatus 已明确表明激活关闭，不再发送取消请求。"""
         with self._lock:
-            if self._closed:
+            if self._state is not ActivationLeaseState.OPEN:
                 return
-            LOGGER.warning(
-                "Grizzly SMS 激活终结决策：activation_id=%s action=cancel "
-                "status=8 reason=%s",
-                self.activation.activation_id,
-                reason,
+            self._state = ActivationLeaseState.CLOSED
+        LOGGER.info(
+            "Grizzly SMS 激活终结决策：activation_id=%s action=mark_cancelled "
+            "reason=%s",
+            self.activation.activation_id,
+            reason,
+        )
+
+    def handoff_manual(self, reason: str) -> None:
+        """将仍未确认关闭的激活交由用户处理，禁止退出时隐式取消。"""
+        with self._lock:
+            if self._state is not ActivationLeaseState.OPEN:
+                return
+            self._state = ActivationLeaseState.MANUAL
+        LOGGER.error(
+            "Grizzly SMS 激活转人工处理：activation_id=%s reason=%s",
+            self.activation.activation_id,
+            reason,
+        )
+
+    def _attempt_status(self, status: int) -> StatusUpdateAttempt:
+        """执行一次状态变更并保留明确响应与传输不确定性的差异。"""
+        expected = "ACCESS_CANCEL" if status in {-1, 8} else ""
+        try:
+            response = self.client.set_status(self.activation.activation_id, status)
+        except GrizzlySmsRequestError as exc:
+            return StatusUpdateAttempt(status, expected, None, str(exc), False, False)
+        except GrizzlySmsResponseError as exc:
+            return StatusUpdateAttempt(
+                status,
+                expected,
+                exc.response,
+                str(exc),
+                True,
+                False,
             )
-            self.client.set_status(self.activation.activation_id, 8)
-            self._closed = True
+        except GrizzlyStatusUpdateError as exc:
+            return StatusUpdateAttempt(
+                status,
+                expected,
+                exc.actual,
+                str(exc),
+                True,
+                False,
+            )
+        except (RuntimeError, OSError) as exc:
+            return StatusUpdateAttempt(status, expected, None, str(exc), False, False)
+        confirmed = response == expected
+        return StatusUpdateAttempt(
+            status,
+            expected,
+            response,
+            None if confirmed else f"unexpected_response={response[:120]}",
+            True,
+            confirmed,
+        )
+
+    def cancel_both(self, reason: str) -> CancellationResult:
+        """依次调用 -1 与 8，并在两次完成后合并取消结果。"""
+        with self._lock:
+            if self._state is not ActivationLeaseState.OPEN:
+                raise RuntimeError(
+                    f"当前激活租约状态不允许取消：state={self._state.value}"
+                )
+        LOGGER.warning(
+            "Grizzly SMS 激活终结决策：activation_id=%s action=cancel_both "
+            "statuses=(-1,8) reason=%s",
+            self.activation.activation_id,
+            reason,
+        )
+        attempts = (self._attempt_status(-1), self._attempt_status(8))
+        LOGGER.info(
+            "Grizzly SMS 双取消结果：activation_id=%s attempts=%s",
+            self.activation.activation_id,
+            [
+                {
+                    "status": attempt.status,
+                    "response": attempt.response,
+                    "certain": attempt.certain,
+                    "confirmed": attempt.confirmed,
+                    "error": attempt.error,
+                }
+                for attempt in attempts
+            ],
+        )
+        if any(attempt.confirmed for attempt in attempts):
+            with self._lock:
+                self._state = ActivationLeaseState.CLOSED
+            return CancellationResult(
+                CancellationDecision.CONFIRMED,
+                attempts,
+                "至少一个取消请求精确返回 ACCESS_CANCEL",
+            )
+
+        explicit_responses = {
+            (attempt.response or "").upper() for attempt in attempts
+        }
+        retry_allowed = (
+            all(attempt.certain for attempt in attempts)
+            and explicit_responses == {"EARLY_CANCEL_DENIED"}
+        )
+        if retry_allowed:
+            return CancellationResult(
+                CancellationDecision.RETRY_ALLOWED,
+                attempts,
+                "两个取消请求均有明确未生效响应，且激活仍处于提前取消限制",
+            )
+        return CancellationResult(
+            CancellationDecision.MANUAL,
+            attempts,
+            "取消未确认且无法证明当前激活仍可安全重发",
+        )
+
+    def cancel(self, reason: str = "激活租约未完成") -> None:
+        """执行双取消；只有合并结果确认成功才视为租约关闭。"""
+        if self.state is not ActivationLeaseState.OPEN:
+            return
+        result = self.cancel_both(reason)
+        if result.decision is not CancellationDecision.CONFIRMED:
+            raise RuntimeError(
+                "Grizzly SMS 双取消未确认成功："
+                f"decision={result.decision.value} reason={result.reason}"
+            )
 
     def __enter__(self) -> "ActivationLease":
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
-        if self._closed:
+        if exc is not None and getattr(exc, "manual_handoff", False):
+            self.handoff_manual(str(exc))
+            return
+        if self.state is not ActivationLeaseState.OPEN:
             return
         if exc_type is None:
             reason = "激活租约退出时未显式完成"

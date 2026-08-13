@@ -128,3 +128,122 @@ early_submit
 `secrets.token_hex()` 生成独立创意标识并加入 user 消息，使并发任务的请求正文不同；
 同时从标识派生 6 位数字尾缀。本地先校验模型响应，再各取 3 个中文汉字和英文字母并
 拼入尾缀；不含数字的 `光影剧Lens` 不会进入输入流程。
+
+## 6. 2026-08-13 “模型只收到 1 个选项”的日志根因
+
+### 6.1 结论
+
+本次故障不是 OCR 漏识别，也不是截图被桌面窗口裁边。完整因果链是：
+
+```text
+历史英文答错反馈中，反馈索引与待确认答案索引不一致
+  -> 工作流仍无条件把待确认答案标记为错误
+  -> 正确项持久化进共享题库 known_wrong_json
+  -> 本次 OCR 正常解析出 2 项
+  -> 构造模型 payload 时排除题库中的“已知错项”，只剩 1 项
+  -> 模型只看到明显错误的 For no specific reason
+  -> 协议又要求 answerIndex 必须引用真实选项
+  -> 模型返回唯一索引 0，同时用 confidence=0.01 表示几乎不可信
+  -> 本地 0.5 阈值拒绝点击，相同输入重试 5 次后安全退出
+```
+
+### 6.2 当前日志证据
+
+故障日志是
+`95c57eb3-2ab5-4d70-ab77-f26950c70fc2/EDGEZ63OGNXAW4UZ-804ddb49.log`：
+
+- 第 74 行识别到 `For no specific reason`，OCR 分数为 `0.982`；第二个选项被拆为
+  `To maintain a healthy and friendly community` 与 `environment` 两行，分数分别为
+  `0.9987` 和 `0.99999`。
+- 第 75 行明确记录 `candidates=3 options=2`；第 76 行也完整输出了两个合并后的
+  选项。这里的 3 是 OCR 文本行数，2 是按按钮间距分组并合并换行后的选项数。
+- 第 78 行题库查询日志仍携带完整两项；到第 79、80 行，“开始请求模型”的
+  `option_count` 才变为 1。因此这个字段表示“排除已知错项后的模型候选数”，不是
+  OCR 识别数。
+- 这里的“题库未命中”仅指 `lookup()` 没有找到可安全复用的 `confirmed` 正确答案，
+  不表示题目记录不存在，也不表示 `known_wrong_json` 为空。`reason=exact_status_empty`
+  恰好表示完整题目键已命中，但该行的 `answer_status` 为空；`normalized_candidates=0`
+  则只是没有找到其他可用的同题干已确认答案记录，两者都不描述错题集合。
+- 实际执行顺序是先调用 `known_wrong()` 读取错项并记入排除集合，再调用
+  `lookup()` 查正确答案。后者未命中后，`quiz_payload()` 仍会使用前者已经填充的
+  排除集合，所以可以同时出现“题库未命中”和“选项被题库错题记录过滤”。
+- 第 86、87 行的实际请求 JSON 只包含 index 0 的 `For no specific reason`。普通题使用
+  文本模型，该模型不会看到截图。
+- 第 91 行模型理由明确说该选项“明显不符合常理和实际目的”，所以返回
+  `answerIndex=0, confidence=0.01`。这个 confidence 是模型按提示词生成的自评分，
+  不是 OCR 分数，也不是服务端提供的校准概率。
+- 第 89 行 HTTP 请求是 `200 OK`，第 92 行响应协议校验通过；网络、JSON 解析和索引
+  校验都没有失败。
+- 第 93、119、145、171、197 行记录了 5 次 `0.01 < 0.5`。每轮重新截图后都会
+  再次读取同一错误题库排除项，模型请求正文没有变化；同时 `temperature=0`，
+  所以不会通过重试自愈。
+- 第 198～200 行表明程序最终没有点击，`answered_count=0`，以错误码 1 退出。
+  低置信度门禁在这次故障中阻止了错误点击。
+
+### 6.3 题库数据与污染来源
+
+当前配置指向的 `quiz_bank.sqlite3` 中，该题记录的 `answer_status`、`answer_normalized`
+均为空，但 `known_wrong_json` 是：
+
+```json
+["tomaintainahealthyandfriendlycommunityenvironment"]
+```
+
+这恰好是本题正确选项的归一化文本。其 `updated_at` 对应 2026-08-12 22:14:10，
+可与历史日志
+`2aeeb1e9-1847-4660-b1fb-0f2f1713002c/EDGEZEQFBL3A93YB-cdab06d3.log`
+对上：
+
+1. 第 18～24 行：模型在完整两项中以 `0.95` 选中正确项
+   `To maintain a healthy and friendly community environment`，并将它写为待确认答案。
+2. 第 77 行：后续页面的反馈项是 index 1 的 `X For no specific reason`，而该进程之前点击的
+   pending 是 index 0。
+3. 第 78～79 行：代码同时把反馈 index 1 和 pending index 0 加入当轮排除集合，
+   并无条件调用 `_mark_pending_wrong()`，导致真正写入共享题库的错误答案是 pending 的正确项。
+
+同时运行的另一台设备日志
+`2aeeb1e9-1847-4660-b1fb-0f2f1713002c/EDGEDDWEOAJ40LYA-76010aae.log`
+第 58～60 行表明，它曾在 22:13:59 通过翻到下一题确认了这个正确答案；
+22:14:10 的 `mark_wrong()` 又清除了共享记录的已确认答案。因此这是“反馈索引与 pending
+索引不一致时的错误归因”通过共享题库放大后造成的持久污染。
+
+### 6.4 对应代码链路
+
+- `helper/quiz.py::extract_quiz()` 将 OCR 行按垂直间距分组，并通过 `_merge_ocr_lines()`
+  合并同一英文选项的换行。
+- `helper/question_bank.py::known_wrong()` 聚合完整键或同一归一化题干下的历史错误文本。
+- `helper/workflow.py::QuizWorkflow._handle_question()` 把能映射到当前选项的
+  `known_wrong` 加入 `attempted_option_indices`。
+- `helper/quiz.py::quiz_payload()` 保留原始选项索引，但不把已排除索引发给模型。
+- `helper/answer_model.py::QuizAnswerModel.choose()` 要求模型必须在 payload 的真实索引中返回
+  `answerIndex`，并只校验 `confidence` 是 0～1 的数字，不会重新校准该分数。
+- `helper/workflow.py::QuizWorkflow._handle_question()` 将模型分数与
+  `answer_model.min_confidence` 比较；当前阈值为 `0.5`，同题连续 5 次低分后退出。
+- 历史污染分支位于同一 `_handle_question()`：只要当前同题检出任一错误反馈，
+  就同时排除 `wrong_indices` 和 `pending.answer_index`，再通过
+  `_mark_pending_wrong()` 调用 `QuestionBank.mark_wrong()`。当两者指向不同选项时，该假设不成立。
+
+### 6.5 截图和 OCR 阈值为什么不是原因
+
+日志中用于 OCR 的是 Control API 返回的 `1200×2670` 设备原图，不是用户提供的
+桌面窗口截图。桌面图的右侧工具栏、顶部标题和底部导航均不在设备原图中。第二个选项在
+原图的 y=1238～1357 区间，位于屏幕上半部且距边界很远。
+
+当前 OCR 最低分数是 `0.5`，第二项两行都高于 `0.998`。两行之间的间隔小于同选项
+换行合并阈值，两个按钮之间的间隔又大于该阈值，所以本轮恰好正确合并为 2 项。
+
+### 6.6 修复优先级
+
+本节只记录排查结论，尚未修改生产逻辑或用户题库。后续修复应按以下顺序处理：
+
+1. 修正英文红色/X 反馈的归因：当反馈项与 pending 选项不一致时，禁止盲目将
+   pending 写入 `known_wrong`；跨截图比较时还应使用归一化选项文本映射，不直接假定
+   两轮索引和顺序恒定。
+2. 为共享题库的 `mark_wrong()` 增加并发条件保护，避免某进程的旧 pending 覆盖另一进程已经
+   通过翻页确认的答案。
+3. 在模型请求前同时记录 `recognized_option_count`、排除索引/文本与
+   `remaining_option_count`，避免把过滤后的 `option_count` 误解为 OCR 数量。
+4. 如果重试前的题目、完整选项、排除集和模型请求都未变，不应指望
+   `temperature=0` 的相同请求改变结果；可直接转人工处理，或先重新校验排除依据。
+5. 在修复代码并确认该题正确答案后，再以可审计方式清理该条错误
+   `known_wrong_json`。本次排查未擅自修改用户共享题库。

@@ -54,12 +54,10 @@ sms:
   request_timeout: 15
   # 未收到短信时两次状态查询之间的等待秒数，范围大于 0 且不超过 30 秒。
   poll_interval: 1
-  # 单个号码最多查询短信状态的总次数，范围 1～600；131 次可让 1 秒间隔完整覆盖 130 秒。
-  poll_attempts: 131
-  # 单个号码等待短信的总硬超时秒数，范围 120～600，包含请求、间隔和同号重发。
-  activation_timeout: 130
-  # 单号码最大发码轮数，范围 1～2；仅 STATUS_WAIT_RESEND 会触发第二轮。
-  verification_round_limit: 2
+  # 每轮独立等待短信的时限，范围 60～600 秒；从倒计时确认成功后开始计时。
+  round_timeout: 60
+  # 单号码最大发码轮数，范围 1～5；每轮超时后才进入取消与重发决策。
+  verification_round_limit: 5
   # 明确取消当前激活后允许换号的次数，范围 0～3；1 表示总计最多使用 2 个号码。
   number_retry_limit: 1
 
