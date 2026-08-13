@@ -38,6 +38,7 @@ from bilibili.quiz.helper.quiz import (
     question_progress,
     quiz_payload,
     random_ocr_click_point,
+    recover_unlock_with_nickname,
 )
 from bilibili.quiz.helper.timing import (
     wait_page_transition,
@@ -248,6 +249,16 @@ class QuizWorkflow:
                     self.ocr_engine,
                 )
                 kind = page_kind(lines, height)
+                if kind == "quiz_complete":
+                    recovered_target = recover_unlock_with_nickname(
+                        image,
+                        lines,
+                        self.config.ocr.min_score,
+                        self.ocr_engine,
+                    )
+                    if recovered_target is not None:
+                        lines = [*lines, recovered_target]
+                        kind = "promotion_success"
                 LOGGER.info(
                     "OCR 页面分类完成：type=%s width=%d height=%d line_count=%d",
                     kind,
@@ -363,6 +374,8 @@ class QuizWorkflow:
             self.pending is not None
             and normalized_question == self.pending.identity.question_normalized
         )
+        historical_wrong_texts: set[str] = set()
+        historical_wrong_indices: set[int] = set()
 
         if self.pending is not None and not same_as_pending:
             self._confirm_pending("OCR 识别到下一道题")
@@ -371,14 +384,76 @@ class QuizWorkflow:
 
         identity: QuestionIdentity
         if wrong_indices and same_as_pending and self.pending is not None:
+            current_normalized_options = [
+                normalize_quiz_text(option.text) for option in options
+            ]
+            mapped_pending_indices = {
+                index
+                for index, text in enumerate(current_normalized_options)
+                if text == self.pending.answer_normalized
+            }
+            if (
+                not mapped_pending_indices
+                and len(current_normalized_options)
+                == len(self.pending.identity.options_normalized)
+            ):
+                # 错误态可能给刚才的答案加上 “X/别气馁” 等装饰，导致文本不能
+                # 直接相等。只有其余选项都能唯一映射时，才用唯一剩余位置反推，
+                # 避免在选项换序时继续信任上一轮索引。
+                other_current_indices: set[int] = set()
+                inference_safe = True
+                for pending_option in self.pending.identity.options_normalized:
+                    if pending_option == self.pending.answer_normalized:
+                        continue
+                    matches = {
+                        index
+                        for index, text in enumerate(current_normalized_options)
+                        if text == pending_option
+                    }
+                    if len(matches) != 1 or other_current_indices & matches:
+                        inference_safe = False
+                        break
+                    other_current_indices.update(matches)
+                remaining_indices = (
+                    set(range(len(current_normalized_options)))
+                    - other_current_indices
+                )
+                if inference_safe and len(remaining_indices) == 1:
+                    mapped_pending_indices = remaining_indices
+            feedback_matches_pending = (
+                len(mapped_pending_indices) == 1
+                and bool(mapped_pending_indices & wrong_indices)
+            )
+            if not feedback_matches_pending:
+                LOGGER.warning(
+                    "答错反馈与待确认答案不一致，本轮禁止纠错和点击："
+                    "feedback_pending_match=false pending_index=%d "
+                    "pending_answer=%s mapped_current_indices=%s "
+                    "feedback_indices=%s feedback_texts=%s "
+                    "bank_write=skipped click=skipped action=wait",
+                    self.pending.answer_index,
+                    self.pending.identity.options_raw[self.pending.answer_index],
+                    sorted(mapped_pending_indices),
+                    sorted(wrong_indices),
+                    [options[index].text for index in sorted(wrong_indices)],
+                )
+                if self.config.execution.once:
+                    return self._finish(1, "once 答错反馈归因不一致")
+                self._wait_retry("答错反馈与待确认答案不一致")
+                return None
             identity = self.pending.identity
+            pending_current_index = (
+                next(iter(mapped_pending_indices))
+                if len(mapped_pending_indices) == 1
+                else self.pending.answer_index
+            )
             self.attempted_option_indices.update(wrong_indices)
-            self.attempted_option_indices.add(self.pending.answer_index)
+            self.attempted_option_indices.add(pending_current_index)
             self._mark_pending_wrong()
             direct_retry = next_retry_option_index(
                 len(options),
                 self.attempted_option_indices,
-                self.last_clicked_option_index,
+                pending_current_index,
             )
             LOGGER.warning(
                 "触发答错反馈：feedback_indices=%s excluded=%s "
@@ -418,12 +493,12 @@ class QuizWorkflow:
             direct_retry = None
             if self.question_bank is not None:
                 try:
-                    wrong_texts = self.question_bank.known_wrong(identity)
-                    self.attempted_option_indices.update(
+                    historical_wrong_texts = self.question_bank.known_wrong(identity)
+                    historical_wrong_indices = {
                         index
                         for index, text in enumerate(identity.options_normalized)
-                        if text in wrong_texts
-                    )
+                        if text in historical_wrong_texts
+                    }
                 except Exception as exc:
                     self._disable_bank("读取错误答案集合", exc)
 
@@ -445,6 +520,19 @@ class QuizWorkflow:
                     self._disable_bank("查询题库", exc)
             if (
                 bank_hit is not None
+                and identity.options_normalized[bank_hit.answer_index]
+                in historical_wrong_texts
+            ):
+                LOGGER.warning(
+                    "题库正确答案与历史错项冲突，拒绝直接复用并交由模型复核："
+                    "answer_index=%d answer=%s historical_wrong_indices=%s",
+                    bank_hit.answer_index,
+                    bank_hit.answer_text,
+                    sorted(historical_wrong_indices),
+                )
+                bank_hit = None
+            if (
+                bank_hit is not None
                 and bank_hit.answer_index not in self.attempted_option_indices
             ):
                 selected_index = bank_hit.answer_index
@@ -461,9 +549,29 @@ class QuizWorkflow:
                     self._wait_retry("无剩余候选项")
                     return None
                 LOGGER.info(
-                    "题库没有可安全复用的答案，开始请求答题模型："
-                    "question=%s option_count=%d",
+                    "模型候选构造完成：bank_reusable=false question=%s "
+                    "recognized_option_count=%d "
+                    "historical_known_wrong_indices=%s "
+                    "historical_known_wrong_texts=%s "
+                    "historical_known_wrong_excluded=false "
+                    "runtime_excluded_indices=%s runtime_excluded_texts=%s "
+                    "model_candidate_indices=%s model_candidate_texts=%s "
+                    "model_option_count=%d",
                     identity.question_raw,
+                    len(options),
+                    sorted(historical_wrong_indices),
+                    [
+                        options[index].text
+                        for index in sorted(historical_wrong_indices)
+                    ],
+                    sorted(self.attempted_option_indices),
+                    [
+                        options[index].text
+                        for index in sorted(self.attempted_option_indices)
+                        if 0 <= index < len(options)
+                    ],
+                    [item["index"] for item in payload["options"]],
+                    [item["text"] for item in payload["options"]],
                     len(payload["options"]),
                 )
                 try:
@@ -526,6 +634,22 @@ class QuizWorkflow:
                 confidence = answer.confidence
 
         selected = options[selected_index]
+        selected_normalized = normalize_quiz_text(selected.text)
+        if selected_normalized != identity.options_normalized[selected_index]:
+            LOGGER.warning(
+                "点击前选项身份校验失败，本轮禁止点击和题库写入："
+                "selected_index=%d current_answer=%s current_normalized=%s "
+                "identity_answer=%s identity_normalized=%s action=wait",
+                selected_index,
+                selected.text,
+                selected_normalized,
+                identity.options_raw[selected_index],
+                identity.options_normalized[selected_index],
+            )
+            if self.config.execution.once:
+                return self._finish(1, "once 选项身份校验失败")
+            self._wait_retry("点击前选项身份校验失败")
+            return None
         x, y = random_ocr_click_point(
             selected,
             self.config.click.jitter,
@@ -1251,6 +1375,16 @@ class QuizWorkflow:
 
         result_kind = page_kind(result_lines, result_height)
         if result_kind == "quiz_complete":
+            recovered_target = recover_unlock_with_nickname(
+                result_image,
+                result_lines,
+                self.config.ocr.min_score,
+                self.ocr_engine,
+            )
+            if recovered_target is not None:
+                result_lines = [*result_lines, recovered_target]
+                result_kind = "promotion_success"
+        if result_kind == "quiz_complete":
             LOGGER.info(
                 "昵称提交后命中完整完成页，跳过文本模型错误判断：nickname=%s",
                 nickname,
@@ -1491,6 +1625,7 @@ class QuizWorkflow:
                 self.question_bank.mark_wrong(
                     pending.identity.key,
                     pending.answer_normalized,
+                    allow_confirmed=pending.source == "question_bank",
                 )
             except Exception as exc:
                 self._disable_bank("更新错误答案", exc)

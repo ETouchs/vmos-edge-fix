@@ -42,7 +42,7 @@ class ScenePackagingTest(unittest.TestCase):
             requirements = archive.read("requirements.txt").decode("utf-8")
             self.assertIn("manifest.json", checksums)
             self.assertNotIn("checksums.json", checksums)
-            self.assertEqual(manifest["version"], "1.8.5")
+            self.assertEqual(manifest["version"], "1.8.7")
             self.assertIn("socksio>=1.0.0", requirements)
             self.assertEqual(manifest["resources"][0]["name"], "题库")
             self.assertEqual(

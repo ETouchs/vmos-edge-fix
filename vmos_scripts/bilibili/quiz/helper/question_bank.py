@@ -199,6 +199,14 @@ class QuestionBank:
                 ).fetchall()
 
         if exact_unmapped is not None:
+            self._log_lookup_miss(
+                identity,
+                "exact_confirmed_unmapped",
+                row,
+                normalized_candidate_count=0,
+                normalized_mapped_count=0,
+                normalized_distinct_answer_count=0,
+            )
             self._invalidate_unmapped_answers(
                 identity,
                 [exact_unmapped],
@@ -232,9 +240,25 @@ class QuestionBank:
                 "题库相同题干存在冲突答案，拒绝二级匹配：answers=%s",
                 [hit.answer_text for hit in mapped],
             )
+            self._log_lookup_miss(
+                identity,
+                "normalized_confirmed_conflict",
+                row,
+                normalized_candidate_count=len(candidates),
+                normalized_mapped_count=len(mapped),
+                normalized_distinct_answer_count=len(resolved),
+            )
             return None
 
         if candidates:
+            self._log_lookup_miss(
+                identity,
+                "normalized_confirmed_unmapped",
+                row,
+                normalized_candidate_count=len(candidates),
+                normalized_mapped_count=len(mapped),
+                normalized_distinct_answer_count=len(resolved),
+            )
             self._invalidate_unmapped_answers(
                 identity,
                 candidates,
@@ -243,17 +267,17 @@ class QuestionBank:
             return None
 
         reason = (
-            "question_absent"
+            "exact_record_absent"
             if row is None
             else f"exact_status_{row['answer_status'] or 'empty'}"
         )
-        LOGGER.info(
-            "题库未命中，将由模型兜底：reason=%s question=%s "
-            "options=%s normalized_candidates=%d",
+        self._log_lookup_miss(
+            identity,
             reason,
-            identity.question_raw,
-            list(identity.options_raw),
-            len(candidates),
+            row,
+            normalized_candidate_count=len(candidates),
+            normalized_mapped_count=len(mapped),
+            normalized_distinct_answer_count=len(resolved),
         )
         return None
 
@@ -266,6 +290,38 @@ class QuestionBank:
             hit.match_type,
             hit.answer_index,
             hit.answer_text,
+        )
+
+    @staticmethod
+    def _log_lookup_miss(
+        identity: QuestionIdentity,
+        reason: str,
+        exact_row: sqlite3.Row | None,
+        *,
+        normalized_candidate_count: int,
+        normalized_mapped_count: int,
+        normalized_distinct_answer_count: int,
+    ) -> None:
+        """完整记录没有可复用正确答案的具体状态和二级匹配结果。"""
+        exact_status = (
+            "absent"
+            if exact_row is None
+            else str(exact_row["answer_status"] or "empty")
+        )
+        LOGGER.info(
+            "题库正确答案查询完成：result=miss reason=%s "
+            "exact_record_exists=%s exact_status=%s exact_answer_present=%s "
+            "normalized_confirmed_candidates=%d normalized_mapped_candidates=%d "
+            "normalized_distinct_answers=%d question=%s options=%s",
+            reason,
+            exact_row is not None,
+            exact_status,
+            bool(exact_row is not None and exact_row["answer_normalized"]),
+            normalized_candidate_count,
+            normalized_mapped_count,
+            normalized_distinct_answer_count,
+            identity.question_raw,
+            list(identity.options_raw),
         )
 
     def _invalidate_unmapped_answers(
@@ -363,7 +419,7 @@ class QuestionBank:
         )
 
     def known_wrong(self, identity: QuestionIdentity) -> set[str]:
-        """聚合同一归一化题干下已确认错误的答案文本。"""
+        """聚合同一归一化题干下的历史错项，供诊断和模型复核使用。"""
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -381,6 +437,15 @@ class QuestionBank:
                 LOGGER.warning(
                     "题库错误答案字段损坏，跳过该变体",
                 )
+        LOGGER.info(
+            "题库历史错项查询完成：record_count=%d known_wrong_count=%d "
+            "known_wrong=%s advisory_only=true question_key=%s question=%s",
+            len(rows),
+            len(wrong),
+            sorted(wrong),
+            identity.key,
+            identity.question_raw,
+        )
         return wrong
 
     def stage(
@@ -409,8 +474,7 @@ class QuestionBank:
                     wrong = set(json.loads(existing["known_wrong_json"]))
                 except (TypeError, json.JSONDecodeError):
                     wrong = set()
-            if answer_normalized in wrong:
-                raise RuntimeError("准备暂存的答案已经被题库标记为错误")
+            historical_wrong_reconsidered = answer_normalized in wrong
             connection.execute(
                 """
                 INSERT INTO questions (
@@ -449,44 +513,97 @@ class QuestionBank:
                 ),
             )
         LOGGER.info(
-            "题库暂存答案：answer_index=%d answer=%s source=%s",
+            "题库暂存答案：answer_index=%d answer=%s source=%s "
+            "historical_wrong_reconsidered=%s "
+            "wrong_removal_deferred_until_confirm=%s",
             answer_index,
             answer_raw,
             source,
+            historical_wrong_reconsidered,
+            historical_wrong_reconsidered,
         )
 
     def confirm(self, key: str, answer_normalized: str) -> bool:
-        """页面跳转后确认指定 provisional 答案，返回是否更新成功。"""
+        """确认 provisional 答案，并原子清除该答案可能存在的历史错项标记。"""
         if self.read_only:
             raise RuntimeError("只读题库禁止确认答案")
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as connection:
-            cursor = connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
                 """
-                UPDATE questions
-                SET answer_status='confirmed', confirmed_at=?, updated_at=?
+                SELECT known_wrong_json
+                FROM questions
                 WHERE question_key=? AND answer_status='provisional'
                   AND answer_normalized=?
                 """,
-                (now, now, key, answer_normalized),
+                (key, answer_normalized),
+            ).fetchone()
+            wrong: set[str] = set()
+            if row is not None:
+                try:
+                    wrong = set(json.loads(row["known_wrong_json"]))
+                except (TypeError, json.JSONDecodeError):
+                    wrong = set()
+            cleared_known_wrong = answer_normalized in wrong
+            wrong.discard(answer_normalized)
+            cursor = connection.execute(
+                """
+                UPDATE questions
+                SET answer_status='confirmed', known_wrong_json=?,
+                    confirmed_at=?, updated_at=?
+                WHERE question_key=? AND answer_status='provisional'
+                  AND answer_normalized=?
+                """,
+                (
+                    json.dumps(sorted(wrong), ensure_ascii=False),
+                    now,
+                    now,
+                    key,
+                    answer_normalized,
+                ),
             )
         confirmed = cursor.rowcount == 1
-        LOGGER.info("题库确认答案：confirmed=%s", confirmed)
+        LOGGER.info(
+            "题库确认答案：confirmed=%s cleared_known_wrong=%s",
+            confirmed,
+            confirmed and cleared_known_wrong,
+        )
         return confirmed
 
-    def mark_wrong(self, key: str, answer_normalized: str) -> None:
-        """记录错误答案，并清除指向该答案的当前缓存。"""
+    def mark_wrong(
+        self,
+        key: str,
+        answer_normalized: str,
+        *,
+        allow_confirmed: bool = False,
+    ) -> bool:
+        """纠正匹配答案；默认只接受 provisional，题库命中反馈可显式纠正 confirmed。"""
         if self.read_only:
             raise RuntimeError("只读题库禁止更新错误答案")
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT known_wrong_json FROM questions WHERE question_key = ?",
-                (key,),
+                """
+                SELECT known_wrong_json
+                FROM questions
+                WHERE question_key=?
+                  AND (answer_status='provisional'
+                       OR (? AND answer_status='confirmed'))
+                  AND answer_normalized=?
+                """,
+                (key, allow_confirmed, answer_normalized),
             ).fetchone()
             if row is None:
-                LOGGER.warning("题库中不存在待纠错题目")
-                return
+                LOGGER.warning(
+                    "题库纠错跳过：reason=answer_state_changed "
+                    "question_key=%s answer=%s allow_confirmed=%s",
+                    key,
+                    answer_normalized,
+                    allow_confirmed,
+                )
+                return False
             try:
                 wrong = set(json.loads(row["known_wrong_json"]))
             except (TypeError, json.JSONDecodeError):
@@ -499,13 +616,23 @@ class QuestionBank:
                     answer_index=NULL, answer_status=NULL, answer_source=NULL,
                     confirmed_at=NULL, updated_at=?
                 WHERE question_key=?
+                  AND (answer_status='provisional'
+                       OR (? AND answer_status='confirmed'))
+                  AND answer_normalized=?
                 """,
-                (json.dumps(sorted(wrong), ensure_ascii=False), now, key),
+                (
+                    json.dumps(sorted(wrong), ensure_ascii=False),
+                    now,
+                    key,
+                    allow_confirmed,
+                    answer_normalized,
+                ),
             )
         LOGGER.warning(
-            "题库已标记错误答案并清除缓存：answer=%s",
+            "题库已标记错误答案并清除待确认缓存：answer=%s",
             answer_normalized,
         )
+        return True
 
 
 def lookup_question_bank_read_only(

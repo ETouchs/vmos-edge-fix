@@ -28,6 +28,7 @@ from bilibili.quiz.helper import (
     page_kind,
     random_ocr_click_point,
     random_pixel_click,
+    recover_unlock_with_nickname,
 )
 from bilibili.quiz.main import configure_logging
 from common_helper import DashScopeImageModel, create_ocr_engine, run_ocr
@@ -105,6 +106,16 @@ def validate_local_image(
     engine = create_ocr_engine()
     lines = run_ocr(png, config.ocr.min_score, engine)
     kind = page_kind(lines, height)
+    if kind == "quiz_complete":
+        recovered_target = recover_unlock_with_nickname(
+            png,
+            lines,
+            config.ocr.min_score,
+            engine,
+        )
+        if recovered_target is not None:
+            lines = [*lines, recovered_target]
+            kind = "promotion_success"
     annotated = source_image.copy()
     draw = ImageDraw.Draw(annotated)
     line_width = max(2, round(min(width, height) / 250))

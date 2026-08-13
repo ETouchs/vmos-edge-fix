@@ -46,6 +46,7 @@ from .quiz import (
     question_progress,
     quiz_payload,
     random_ocr_click_point,
+    recover_unlock_with_nickname,
 )
 from .timing import wait_page_transition, wait_random_interval
 from .workflow import QuizWorkflow
@@ -91,6 +92,7 @@ __all__ = [
     "parse_nickname_judgement",
     "quiz_payload",
     "random_ocr_click_point",
+    "recover_unlock_with_nickname",
     "random_pixel_click",
     "refresh_captcha",
     "submit_captcha",

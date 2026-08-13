@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 import random
 import re
+from io import BytesIO
 from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
-from common_helper import OcrLine
+from common_helper import OcrLine, run_ocr
 
 
 LOGGER = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ OFFICIAL_USER_RE = re.compile(
 EXIT_QUIZ_RE = re.compile(r"(?:退\s*出\s*答\s*题|Exit\s+Quiz)", re.IGNORECASE)
 SET_NICKNAME_RE = re.compile(
     r"(?:设\s*置\s*昵\s*称|(?:Set|Unlock\s+with)\s+Nickname)",
+    re.IGNORECASE,
+)
+UNLOCK_WITH_NICKNAME_RE = re.compile(
+    r"Unlock\s+with\s+Nickname",
     re.IGNORECASE,
 )
 NICKNAME_DIALOG_TITLE_RE = re.compile(
@@ -88,12 +93,9 @@ def detect_quiz_page(lines: list[OcrLine]) -> str | None:
             line for line in lines if EXIT_QUIZ_RE.search(line.text)
         )
         return exit_line.text
-    promotion_line = next(
-        (line for line in lines if PROMOTION_SUCCESS_RE.search(line.text)),
-        None,
-    )
-    if promotion_line is not None:
-        return promotion_line.text
+    promotion_target = detect_promotion_success(lines)
+    if promotion_target is not None:
+        return promotion_target.text
     if has_captcha_trigger(lines):
         LOGGER.debug("答题页面判断命中验证码组合文本特征")
         return CAPTCHA_TRIGGER_TEXT
@@ -118,7 +120,7 @@ def page_kind(lines: list[OcrLine], screen_height: int) -> str:
         return "nickname_dialog"
     if detect_quiz_complete(lines):
         return "quiz_complete"
-    if any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
+    if detect_promotion_success(lines) is not None:
         return "promotion_success"
     if has_captcha_trigger(lines):
         return "captcha"
@@ -156,11 +158,98 @@ def detect_quiz_complete(lines: list[OcrLine]) -> OcrLine | None:
 
 
 def detect_promotion_success(lines: list[OcrLine]) -> OcrLine | None:
-    """晋级成功时返回位置最低的“设置昵称”入口 OCR 行。"""
-    if not any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
-        return None
+    """返回晋级成功页中可安全点击的“设置昵称”入口 OCR 行。
+
+    英文结果页的 ``Promoted`` 可能被背景图干扰而漏识别；完整动作文案
+    ``Unlock with Nickname`` 本身足以唯一确认入口。普通 ``Set Nickname`` 仍要求
+    同屏存在晋级成功文案，避免把昵称弹窗标题误当成入口。
+    """
     matches = [line for line in lines if SET_NICKNAME_RE.search(line.text)]
-    return max(matches, key=lambda line: line.top) if matches else None
+    if not matches:
+        return None
+    if any(PROMOTION_SUCCESS_RE.search(line.text) for line in lines):
+        return max(matches, key=lambda line: line.top)
+    unlock_matches = [
+        line
+        for line in matches
+        if UNLOCK_WITH_NICKNAME_RE.fullmatch(line.text.strip())
+    ]
+    return max(unlock_matches, key=lambda line: line.top) if unlock_matches else None
+
+
+def recover_unlock_with_nickname(
+    image: bytes,
+    lines: list[OcrLine],
+    min_score: float,
+    ocr_engine: Any,
+) -> OcrLine | None:
+    """对英文结果页按钮区域局部复检，并返回映射到整屏的昵称入口锚点。
+
+    RapidOCR 会缩放超长整屏截图，日志中出现过标题和退出按钮均命中、橙色昵称按钮
+    却只被识别成单个字母的情况。这里只在晋级标题、正式会员文案和退出按钮三项均已
+    命中时裁剪它们之间的区域再次识别；结果仍须完整匹配动作文案，不能按固定坐标猜点。
+    """
+    promotion_lines = [
+        line for line in lines if PROMOTION_SUCCESS_RE.search(line.text)
+    ]
+    official_lines = [line for line in lines if OFFICIAL_USER_RE.search(line.text)]
+    exit_lines = [line for line in lines if EXIT_QUIZ_RE.search(line.text)]
+    if not promotion_lines or not official_lines or not exit_lines:
+        return None
+    crop_top = max(
+        max(line.bottom for line in promotion_lines),
+        max(line.bottom for line in official_lines),
+    )
+    crop_bottom = min(line.top for line in exit_lines)
+    if crop_bottom <= crop_top:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(image)) as source:
+            crop = source.convert("RGB").crop(
+                (0, crop_top, source.width, crop_bottom)
+            )
+            encoded = BytesIO()
+            crop.save(encoded, format="PNG")
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("英文晋级页昵称入口局部复检无法裁剪截图：error=%s", exc)
+        return None
+    recovered_lines = run_ocr(encoded.getvalue(), min_score, ocr_engine)
+    matches = [
+        line
+        for line in recovered_lines
+        if UNLOCK_WITH_NICKNAME_RE.fullmatch(line.text.strip())
+    ]
+    if not matches:
+        LOGGER.warning(
+            "英文晋级页昵称入口局部复检仍未命中：crop=(0,%d,%d,%d) ocr_texts=%s",
+            crop_top,
+            crop.width,
+            crop_bottom,
+            [line.text for line in recovered_lines[:20]],
+        )
+        return None
+    target = max(matches, key=lambda line: line.top)
+    mapped = OcrLine(
+        target.text,
+        target.score,
+        [[point[0], point[1] + crop_top] for point in target.box],
+    )
+    LOGGER.info(
+        "英文晋级页昵称入口局部复检成功：text=%s score=%.3f "
+        "crop=(0,%d,%d,%d) mapped_bbox=(%d,%d,%d,%d)",
+        mapped.text,
+        mapped.score,
+        crop_top,
+        crop.width,
+        crop_bottom,
+        mapped.left,
+        mapped.top,
+        mapped.right,
+        mapped.bottom,
+    )
+    return mapped
 
 
 def detect_nickname_dialog(lines: list[OcrLine]) -> NicknameDialog | None:

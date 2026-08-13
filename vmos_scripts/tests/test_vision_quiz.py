@@ -27,6 +27,7 @@ from bilibili.quiz.helper import (
     QuizAnswerModel,
     build_question_identity,
     detect_nickname_dialog,
+    detect_promotion_success,
     detect_quiz_complete,
     detect_quiz_intro,
     detect_wrong_answer_options,
@@ -39,6 +40,7 @@ from bilibili.quiz.helper import (
     parse_nickname_judgement,
     question_progress,
     random_pixel_click,
+    recover_unlock_with_nickname,
 )
 from bilibili.quiz.helper.answer_model import ModelAnswer, NicknameJudgement
 from bilibili.quiz.helper.timing import wait_page_transition
@@ -90,6 +92,7 @@ class FakeAnswerModel:
         self.index = index
         self.confidence = confidence
         self.calls = 0
+        self.quizzes: list[dict[str, object]] = []
         self.nickname_calls = 0
         self.nickname_judgement_calls = 0
         self.nickname_feedbacks: list[str] = []
@@ -97,6 +100,7 @@ class FakeAnswerModel:
 
     def choose(self, quiz: dict[str, object]) -> ModelAnswer:
         self.calls += 1
+        self.quizzes.append(quiz)
         return ModelAnswer(self.index, self.confidence, "测试")
 
     def generate_nickname(self, feedback: str = "") -> str:
@@ -260,7 +264,11 @@ class NormalizationAndBankTest(unittest.TestCase):
             self.assertIsNotNone(hit)
             self.assertEqual(hit.answer_index, 0)
 
-            bank.mark_wrong(identity.key, identity.options_normalized[1])
+            bank.mark_wrong(
+                identity.key,
+                identity.options_normalized[1],
+                allow_confirmed=True,
+            )
             self.assertIsNone(bank.lookup(identity))
             self.assertEqual(
                 bank.known_wrong(identity),
@@ -269,6 +277,82 @@ class NormalizationAndBankTest(unittest.TestCase):
             bank.stage(identity, 0, "wrong_feedback")
             self.assertTrue(bank.confirm(identity.key, identity.options_normalized[0]))
             self.assertEqual(bank.lookup(identity).answer_index, 0)
+
+    def test_historical_wrong_can_be_reconsidered_and_cleared_after_confirmation(
+        self,
+    ) -> None:
+        identity = build_question_identity("污染题？", ["错误项", "正确项"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(identity, 1, "seed")
+            self.assertTrue(
+                bank.mark_wrong(identity.key, identity.options_normalized[1])
+            )
+            self.assertEqual(
+                bank.known_wrong(identity),
+                {identity.options_normalized[1]},
+            )
+
+            bank.stage(identity, 1, "answer_model")
+            self.assertEqual(
+                bank.known_wrong(identity),
+                {identity.options_normalized[1]},
+            )
+            self.assertTrue(
+                bank.confirm(identity.key, identity.options_normalized[1])
+            )
+            self.assertEqual(bank.known_wrong(identity), set())
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_stale_wrong_update_does_not_clear_confirmed_answer(self) -> None:
+        identity = build_question_identity("并发题？", ["甲", "乙"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            bank.stage(identity, 1, "answer_model")
+            self.assertTrue(
+                bank.confirm(identity.key, identity.options_normalized[1])
+            )
+
+            self.assertFalse(
+                bank.mark_wrong(identity.key, identity.options_normalized[1])
+            )
+            self.assertEqual(bank.known_wrong(identity), set())
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_lookup_miss_log_distinguishes_absent_empty_and_provisional(self) -> None:
+        identity = build_question_identity("日志题？", ["甲", "乙"])
+        with tempfile.TemporaryDirectory() as directory:
+            bank = QuestionBank(Path(directory) / "bank.sqlite3")
+            with self.assertLogs(
+                "bilibili.quiz.helper.question_bank",
+                level="INFO",
+            ) as absent_logs:
+                self.assertIsNone(bank.lookup(identity))
+            self.assertIn("reason=exact_record_absent", "\n".join(absent_logs.output))
+            self.assertIn("exact_record_exists=False", "\n".join(absent_logs.output))
+
+            bank.stage(identity, 0, "seed")
+            with self.assertLogs(
+                "bilibili.quiz.helper.question_bank",
+                level="INFO",
+            ) as provisional_logs:
+                self.assertIsNone(bank.lookup(identity))
+            self.assertIn(
+                "reason=exact_status_provisional",
+                "\n".join(provisional_logs.output),
+            )
+            self.assertIn("exact_status=provisional", "\n".join(provisional_logs.output))
+
+            self.assertTrue(
+                bank.mark_wrong(identity.key, identity.options_normalized[0])
+            )
+            with self.assertLogs(
+                "bilibili.quiz.helper.question_bank",
+                level="INFO",
+            ) as empty_logs:
+                self.assertIsNone(bank.lookup(identity))
+            self.assertIn("reason=exact_status_empty", "\n".join(empty_logs.output))
+            self.assertIn("exact_status=empty", "\n".join(empty_logs.output))
 
     def test_two_instances_share_wal_database(self) -> None:
         identity = build_question_identity("共享题", ["一", "二"])
@@ -444,6 +528,17 @@ class PageAndCaptchaTest(unittest.TestCase):
             line("Exit Quiz", 300, 900, 480, 960),
         ]
         self.assertEqual(page_kind(promotion, 1280), "promotion_success")
+        promotion_without_title = [
+            item for item in promotion if item.text != "Promoted"
+        ]
+        self.assertEqual(
+            page_kind(promotion_without_title, 1280),
+            "promotion_success",
+        )
+        self.assertEqual(
+            detect_promotion_success(promotion_without_title).text,
+            "Unlock with Nickname",
+        )
         complete = [item for item in promotion if item.text != "Unlock with Nickname"]
         self.assertEqual(page_kind(complete, 1280), "quiz_complete")
 
@@ -460,6 +555,33 @@ class PageAndCaptchaTest(unittest.TestCase):
         self.assertGreater(dialog.input_anchor.top, 395)
         self.assertLess(dialog.input_anchor.bottom, 580)
         self.assertEqual(dialog.confirm_line.text, "Confirm")
+
+    def test_recovers_unlock_button_from_targeted_result_crop(self) -> None:
+        """整屏漏掉按钮时，局部 OCR 的坐标应正确映射回设备整屏。"""
+        from PIL import Image
+
+        image = Image.new("RGB", (720, 1280), "white")
+        encoded = io.BytesIO()
+        image.save(encoded, format="PNG")
+        full_lines = [
+            line("Promoted", 100, 100, 400, 200),
+            line("Welcome to bilibili Membership!", 100, 220, 600, 280),
+            line("Exit Quiz", 250, 1000, 470, 1060),
+        ]
+        with patch(
+            "bilibili.quiz.helper.quiz.run_ocr",
+            return_value=[line("Unlock with Nickname", 180, 500, 540, 560)],
+        ) as targeted_ocr:
+            target = recover_unlock_with_nickname(
+                encoded.getvalue(),
+                full_lines,
+                0.5,
+                object(),
+            )
+        self.assertIsNotNone(target)
+        self.assertEqual((target.left, target.top), (180, 780))
+        self.assertEqual((target.right, target.bottom), (540, 840))
+        targeted_ocr.assert_called_once()
 
     def test_validation_hook_rejects_missing_model_key(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -1029,6 +1151,171 @@ class WorkflowQuestionTest(unittest.TestCase):
             workflow._confirm_pending("测试跳转")
             self.assertEqual(bank.lookup(identity).answer_index, 1)
 
+    def test_historical_wrong_is_visible_to_model_and_self_heals(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(1)
+            workflow, device, bank = self._workflow(directory, model)
+            identity = build_question_identity(
+                "Why do we require users to take this Certification Quiz?",
+                [
+                    "For no specific reason",
+                    "To maintain a healthy and friendly community environment",
+                ],
+            )
+            bank.stage(identity, 1, "seed")
+            self.assertTrue(
+                bank.mark_wrong(identity.key, identity.options_normalized[1])
+            )
+
+            with self.assertLogs(
+                "bilibili.quiz.helper.workflow",
+                level="INFO",
+            ) as logs:
+                result = workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                )
+
+            self.assertEqual(result, 0)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(model.calls, 1)
+            self.assertEqual(
+                [item["index"] for item in model.quizzes[0]["options"]],
+                [0, 1],
+            )
+            output = "\n".join(logs.output)
+            self.assertIn("recognized_option_count=2", output)
+            self.assertIn("historical_known_wrong_indices=[1]", output)
+            self.assertIn("historical_known_wrong_excluded=false", output)
+            self.assertIn("model_candidate_indices=[0, 1]", output)
+
+            self.assertEqual(
+                bank.known_wrong(identity),
+                {identity.options_normalized[1]},
+            )
+            workflow._confirm_pending("测试翻页")
+            self.assertEqual(bank.known_wrong(identity), set())
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_matched_feedback_can_correct_confirmed_bank_hit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(1)
+            workflow, device, bank = self._workflow(directory, model)
+            identity = build_question_identity(
+                "Why do we require users to take this Certification Quiz?",
+                [
+                    "For no specific reason",
+                    "To maintain a healthy and friendly community environment",
+                ],
+            )
+            bank.stage(identity, 0, "seed")
+            self.assertTrue(
+                bank.confirm(identity.key, identity.options_normalized[0])
+            )
+
+            workflow._handle_question(english_question_lines(), 720, 1280)
+            self.assertEqual(workflow.pending.source, "question_bank")
+            self.assertEqual(workflow.pending.answer_index, 0)
+            workflow._handle_question(
+                english_question_lines(),
+                720,
+                1280,
+                image=synthetic_question_png({0}),
+            )
+
+            self.assertEqual(model.calls, 0)
+            self.assertEqual(len(device.clicks), 2)
+            self.assertEqual(workflow.pending.answer_index, 1)
+            self.assertEqual(
+                bank.known_wrong(identity),
+                {identity.options_normalized[0]},
+            )
+            workflow._confirm_pending("测试翻页")
+            self.assertEqual(bank.lookup(identity).answer_index, 1)
+
+    def test_mismatched_feedback_does_not_mark_pending_answer_wrong(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, bank = self._workflow(directory, model)
+            workflow._handle_question(english_question_lines(), 720, 1280)
+            pending = workflow.pending
+            self.assertIsNotNone(pending)
+
+            with self.assertLogs(
+                "bilibili.quiz.helper.workflow",
+                level="WARNING",
+            ) as logs:
+                result = workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                    image=synthetic_question_png({1}),
+                )
+
+            self.assertEqual(result, 1)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertIs(workflow.pending, pending)
+            self.assertEqual(bank.known_wrong(pending.identity), set())
+            output = "\n".join(logs.output)
+            self.assertIn("feedback_pending_match=false", output)
+            self.assertIn("bank_write=skipped", output)
+            self.assertIn("click=skipped", output)
+
+    def test_repeated_old_feedback_does_not_kill_retry_answer(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            model = FakeAnswerModel(0)
+            workflow, device, bank = self._workflow(
+                directory,
+                model,
+                once=False,
+            )
+            with (
+                patch("bilibili.quiz.helper.workflow.wait_page_transition"),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                    image=synthetic_question_png(set()),
+                )
+                workflow._handle_question(
+                    english_question_lines(),
+                    720,
+                    1280,
+                    image=synthetic_question_png({0}),
+                )
+                retry_pending = workflow.pending
+                self.assertIsNotNone(retry_pending)
+                self.assertEqual(retry_pending.answer_index, 1)
+
+                with self.assertLogs(
+                    "bilibili.quiz.helper.workflow",
+                    level="WARNING",
+                ) as logs:
+                    result = workflow._handle_question(
+                        english_question_lines(),
+                        720,
+                        1280,
+                        image=synthetic_question_png({0}),
+                    )
+
+            self.assertIsNone(result)
+            self.assertEqual(len(device.clicks), 2)
+            self.assertIs(workflow.pending, retry_pending)
+            self.assertEqual(
+                bank.known_wrong(retry_pending.identity),
+                {retry_pending.identity.options_normalized[0]},
+            )
+            self.assertIn(
+                "feedback_pending_match=false",
+                "\n".join(logs.output),
+            )
+
+            workflow._confirm_pending("测试翻页")
+            self.assertEqual(bank.lookup(retry_pending.identity).answer_index, 1)
+
     def test_dry_run_calls_model_but_does_not_click_or_write(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             model = FakeAnswerModel(0)
@@ -1264,6 +1551,30 @@ class WorkflowQuestionTest(unittest.TestCase):
                     lines,
                     720,
                     1280,
+                )
+            self.assertIsNone(result)
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_unlock_with_nickname_opens_dialog_without_promoted_ocr(self) -> None:
+        """英文标题漏识别时，正式工作流仍按完整按钮锚点打开昵称弹窗。"""
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, device, _ = self._workflow(
+                directory,
+                FakeAnswerModel(),
+                once=False,
+            )
+            lines = [line("Unlock with Nickname", 30, 685, 416, 736)]
+            self.assertEqual(page_kind(lines, 928), "promotion_success")
+            with (
+                patch(
+                    "bilibili.quiz.helper.workflow.wait_page_transition"
+                ),
+                patch("bilibili.quiz.helper.workflow.wait_random_interval"),
+            ):
+                result = workflow._handle_promotion_success(
+                    lines,
+                    495,
+                    928,
                 )
             self.assertIsNone(result)
             self.assertEqual(len(device.clicks), 1)

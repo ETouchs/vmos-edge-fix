@@ -71,7 +71,9 @@
 | --- | --- | --- |
 | 题库完整键命中 | `题库命中已确认答案 ... match_type=exact_key` | `INFO` |
 | 题干二级命中 | `题库命中已确认答案 ... match_type=normalized_question` | `INFO` |
-| 题库未命中 | `题库未命中，将由模型兜底` | `INFO` |
+| 题库没有可复用正确答案 | `题库正确答案查询完成：result=miss reason=...` | `INFO` |
+| 历史错项诊断 | `题库历史错项查询完成 ... advisory_only=true` | `INFO` |
+| 模型候选构造 | `模型候选构造完成 ... recognized_option_count=... model_option_count=...` | `INFO` |
 | 开始请求文本模型 | `请求答题模型` | `INFO` |
 | 模型响应校验通过 | `答题模型响应校验通过` | `INFO` |
 | 最终决策来自题库 | `题目决策完成 ... source=question_bank` | `INFO` |
@@ -164,7 +166,7 @@ early_submit
   不表示题目记录不存在，也不表示 `known_wrong_json` 为空。`reason=exact_status_empty`
   恰好表示完整题目键已命中，但该行的 `answer_status` 为空；`normalized_candidates=0`
   则只是没有找到其他可用的同题干已确认答案记录，两者都不描述错题集合。
-- 实际执行顺序是先调用 `known_wrong()` 读取错项并记入排除集合，再调用
+- 修复前的实际执行顺序是先调用 `known_wrong()` 读取错项并记入排除集合，再调用
   `lookup()` 查正确答案。后者未命中后，`quiz_payload()` 仍会使用前者已经填充的
   排除集合，所以可以同时出现“题库未命中”和“选项被题库错题记录过滤”。
 - 第 86、87 行的实际请求 JSON 只包含 index 0 的 `For no specific reason`。普通题使用
@@ -212,8 +214,9 @@ early_submit
 - `helper/quiz.py::extract_quiz()` 将 OCR 行按垂直间距分组，并通过 `_merge_ocr_lines()`
   合并同一英文选项的换行。
 - `helper/question_bank.py::known_wrong()` 聚合完整键或同一归一化题干下的历史错误文本。
-- `helper/workflow.py::QuizWorkflow._handle_question()` 把能映射到当前选项的
-  `known_wrong` 加入 `attempted_option_indices`。
+- 修复前，`helper/workflow.py::QuizWorkflow._handle_question()` 把能映射到当前选项的
+  `known_wrong` 加入 `attempted_option_indices`；修复后两者已经分离，历史错项只用于日志和
+  模型复核，`attempted_option_indices` 只表示本轮可靠确认过的实际尝试。
 - `helper/quiz.py::quiz_payload()` 保留原始选项索引，但不把已排除索引发给模型。
 - `helper/answer_model.py::QuizAnswerModel.choose()` 要求模型必须在 payload 的真实索引中返回
   `answerIndex`，并只校验 `confidence` 是 0～1 的数字，不会重新校准该分数。
@@ -232,18 +235,21 @@ early_submit
 当前 OCR 最低分数是 `0.5`，第二项两行都高于 `0.998`。两行之间的间隔小于同选项
 换行合并阈值，两个按钮之间的间隔又大于该阈值，所以本轮恰好正确合并为 2 项。
 
-### 6.6 修复优先级
+### 6.6 已实施修复（场景 1.8.6）
 
-本节只记录排查结论，尚未修改生产逻辑或用户题库。后续修复应按以下顺序处理：
+1. 历史 `known_wrong` 与当前运行的 `attempted_option_indices` 已分离。题库没有可复用正确
+   答案时，历史错项不会再静默删除模型候选；本次案例会记录识别 2 项、历史错项 `[1]`、
+   历史排除为 `false`、模型候选 `[0, 1]`。
+2. 英文红色/X 反馈先按归一化答案文本映射到当前选项。反馈索引与 pending 不一致时，
+   记录 `feedback_pending_match=false`、待确认答案、当前映射、反馈文本及
+   `bank_write=skipped click=skipped action=wait`，禁止污染题库或继续点击。
+3. `mark_wrong()` 默认只纠正仍与 pending 答案一致的 `provisional` 记录，旧进程不能再清除
+   其他进程已经写入的 `confirmed` 答案；题库直接命中的答案收到匹配反馈时才显式允许纠正。
+4. 模型可以重新选择历史错项。该标记在 `provisional` 阶段保留，页面跳转确认后才与
+   `confirmed` 更新一起原子清除，既避免过早放过真错项，也能让本次污染自动恢复。
+5. 题库查询日志改为 `result=miss` 加明确 reason，区分 `exact_record_absent`、
+   `exact_status_empty`、`exact_status_provisional`、答案无法映射和同题干冲突；模型前日志同时
+   输出 OCR 识别项、历史错项、本轮排除项与最终候选。
 
-1. 修正英文红色/X 反馈的归因：当反馈项与 pending 选项不一致时，禁止盲目将
-   pending 写入 `known_wrong`；跨截图比较时还应使用归一化选项文本映射，不直接假定
-   两轮索引和顺序恒定。
-2. 为共享题库的 `mark_wrong()` 增加并发条件保护，避免某进程的旧 pending 覆盖另一进程已经
-   通过翻页确认的答案。
-3. 在模型请求前同时记录 `recognized_option_count`、排除索引/文本与
-   `remaining_option_count`，避免把过滤后的 `option_count` 误解为 OCR 数量。
-4. 如果重试前的题目、完整选项、排除集和模型请求都未变，不应指望
-   `temperature=0` 的相同请求改变结果；可直接转人工处理，或先重新校验排除依据。
-5. 在修复代码并确认该题正确答案后，再以可审计方式清理该条错误
-   `known_wrong_json`。本次排查未擅自修改用户共享题库。
+本次代码修复不直接修改用户正式 `quiz_bank.sqlite3`。升级到 1.8.6 后，该题会把完整两项
+交给模型；若模型选中正确项且页面成功翻题，历史错误标记会自动清除并写为已确认答案。
