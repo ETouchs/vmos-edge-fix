@@ -11,6 +11,7 @@ import { extractVariableNames } from '../utils/yamlVariableExtractor'
 import WorkflowSelectStep from './WorkflowSelectStep.vue'
 import ParamConfigStep from './ParamConfigStep.vue'
 import { ElMessage } from 'element-plus'
+import { formatHostForUrl } from '@shared/api/address'
 
 const props = defineProps<{
   selectedDevices: Device[]
@@ -58,8 +59,8 @@ watch(open, (val) => {
 
 function getDeviceBaseUrl(dev: Device): string {
   const isMacvlan = dev.network_mode === 'macvlan' || (dev as any).is_macvlan === true
-  if (isMacvlan) return `http://${dev.ip}:18185/api`
-  return `http://${dev.host_ip}:18182/android_api/v2/${dev.id}`
+  if (isMacvlan) return `http://${formatHostForUrl(dev.ip || '')}:18185/api`
+  return `http://${formatHostForUrl(dev.host_ip || '')}:18182/android_api/v2/${dev.id}`
 }
 
 async function handleNext() {

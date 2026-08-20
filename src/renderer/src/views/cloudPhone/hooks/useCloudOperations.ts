@@ -5,9 +5,8 @@ import { DATA_EVENTS, type Device, DeviceState, type Host } from '@shared/ipc/da
 import type { TreeNode } from './useCloudTree'
 import { DeviceType } from '@renderer/utils/constant'
 import { getDeviceStateText } from '@renderer/utils/i18n-maps'
-import { request, getErrorMessage } from '@shared/api'
-import { buildApiUrl, API_CONFIG } from '@shared/api'
 import { useI18n } from 'vue-i18n'
+import { closeProxyForDeviceRobust } from '../services/proxyRuntimeService'
 
 // 接口定义操作所需的 Refs
 export interface OperationRefs {
@@ -19,6 +18,8 @@ export interface OperationRefs {
   deviceCloneRef: any
   setProxyRef: any
   batchProxyRef: any
+  batchProxyCheckRef: any
+  startProgressRef: any
   setTimeZoneLanguageRef: any
   execCommandRef: any
   batchInstallRef: any
@@ -109,6 +110,7 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       // 工具和功能操作
       { label: t('cloudPhone.setProxy'), command: 'batch-set-proxy', divided: true },
       { label: t('cloudPhone.closeProxy'), command: 'batch-close-proxy' },
+      { label: t('cloudPhone.proxyCheck'), command: 'batch-proxy-check' },
       { label: t('cloudPhone.executeCommand'), command: 'execute-command', divided: true },
       // { label: t('cloudPhone.batchExecuteScript'), command: 'batch-execute-script' },
       // { label: t('cloudPhone.closeScriptExecution'), command: 'close-script-execution' },
@@ -143,16 +145,10 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
 
   const handleCloseProxy = async (devices: Device[]) => {
     try {
-      await request.get(
-        buildApiUrl(
-          devices[0].host_ip || '',
-          `${API_CONFIG.PATHS.CLOSE_PROXY}/${devices[0].db_id || ''}`
-        )
-      )
+      await closeProxyForDeviceRobust(devices[0], t('cloudPhone.proxyCloseSuccess'))
       ElMessage.success(t('common.operationSuccess'))
     } catch (error) {
-      const errorMsg = getErrorMessage(error)
-      ElMessage.error(errorMsg || t('cloudPhone.proxyCloseFailed'))
+      ElMessage.error(error instanceof Error ? error.message : t('cloudPhone.proxyCloseFailed'))
     }
   }
   // --- Validators ---
@@ -340,26 +336,8 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       //     t('cloudPhone.startConfirm', { count: devices.length > 1 ? t('cloudPhone.selectedCount', { count: devices.length }) : '' }),
       //   type: 'warning'
       // },
-      action: async (devices) => {
-        const res = await ipc.invoke<{ startedDevices: Device[]; failedDevices: Device[] }>(
-          DATA_EVENTS.DEVICE_STARTED,
-          devices.map((d) => toRaw(d))
-        )
-        if (res.success && res.data) {
-          const { startedDevices, failedDevices } = res.data
-          if (failedDevices.length > 0) {
-            ElMessage.warning(
-              t('cloudPhone.operationCompleted', {
-                success: startedDevices.length,
-                fail: failedDevices.length
-              })
-            )
-          } else {
-            ElMessage.success(t('cloudPhone.startSuccess', { count: startedDevices.length }))
-          }
-        } else {
-          ElMessage.error(res.error || t('cloudPhone.startFailed'))
-        }
+      action: (devices) => {
+        refs.startProgressRef.value?.init(devices)
       }
     },
     delete: {
@@ -524,6 +502,16 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
       },
       action: (devices) => {
         refs.batchProxyRef.value?.init('close', devices)
+      }
+    },
+    'batch-proxy-check': {
+      validator: (devices) => {
+        if (devices.length === 0)
+          return t('cloudPhone.selectDevices', { action: t('cloudPhone.proxyCheck') })
+        return requireState(DeviceState.StateRunning, t('cloudPhone.onlyRunningForProxy'))(devices)
+      },
+      action: (devices) => {
+        refs.batchProxyCheckRef.value?.init(devices)
       }
     },
     'set-timezone-language': {
@@ -829,7 +817,7 @@ export function useCloudOperations(context: CloudContext, refs: OperationRefs) {
    */
   const handleCommand = async (command: string, devices: Device[]) => {
     // 过滤离线设备（除了部分允许离线操作的命令）
-    const offlineSafeCommands = ['sort', 'close-window']
+    const offlineSafeCommands = ['sort', 'close-window', 'delete']
     if (!offlineSafeCommands.includes(command)) {
       const originalCount = devices.length
       devices = devices.filter((d) => d.state !== DeviceState.StateOffline)

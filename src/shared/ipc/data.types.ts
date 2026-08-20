@@ -7,7 +7,8 @@ export interface UDPDevice {
 export interface Group {
   id: string
   name: string
-  type?: 'host' | 'device' // 分组类型
+  /** 分组类型：host 主机、device 云机、proxy 代理。 */
+  type?: 'host' | 'device' | 'proxy'
   sortIndex: number
   createTime: number
   lastActiveTime?: number
@@ -129,20 +130,66 @@ export interface Image {
 
 export interface Proxy {
   id: string
+  /** 所属代理分组；历史调用未指定时由主进程补为 proxy_default。 */
+  groupId: string
   name: string
   protocol: 'http' | 'https' | 'socks5' | 'vmess' | 'ss' | 'ssr' | 'vless'
   host: string
   port: number
-  ip?: string
-  country?: string
-  timezone?: string
-  loc?: string
   username?: string
   password?: string
-  // 对于 vmess �?ss 协议，存储原始链接字符串
+  // 对于 vmess、vless、ss、ssr 协议，保存原始分享链接。
   rawLink?: string
-  lastCheckStatus: 'success' | 'failed'
+  ip?: string
+  country?: string
+  city?: string
+  timezone?: string
+  loc?: string
+  lastCheckStatus: 'success' | 'failed' | ''
+  lastCheckError?: string
+  lastCheckTime?: number
   createTime: number
+  usageSummary?: ProxyUsageSummary
+}
+
+export type ProxyBindingStatus = 'active' | 'closed' | 'replaced' | 'deleted'
+
+export interface ProxyUsageSummary {
+  historicalBindingCount: number
+  currentBindingCount: number
+}
+
+export interface ProxyDeviceBinding {
+  id: string
+  proxyId: string
+  deviceKey: string
+  deviceId: string
+  hostId?: string
+  hostIp?: string
+  deviceName: string
+  hostName?: string
+  status: ProxyBindingStatus
+  firstBoundAt: number
+  lastBoundAt: number
+  lastVerifiedAt?: number
+  endedAt?: number
+}
+
+export interface ProxyTestHistory {
+  id: string
+  taskId: string
+  proxyId: string
+  proxyName: string
+  status: 'success' | 'failed'
+  error?: string
+  ip?: string
+  country?: string
+  city?: string
+  timezone?: string
+  loc?: string
+  attempts: number
+  duration: number
+  checkTime: number
 }
 // Events
 export const DATA_EVENTS = {

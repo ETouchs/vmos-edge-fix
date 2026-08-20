@@ -18,8 +18,19 @@ export interface ProxyCheckResult {
     ip: string
     country: string
     providerType: string
+    city?: string
+    timezone?: string
+    loc?: string
   }
   error?: string
+  attempts?: number
+  duration?: number
+}
+
+export interface ProxyCheckProgress {
+  attempt: number
+  maxAttempts: number
+  phase: 'testing' | 'retrying'
 }
 
 /**
@@ -46,6 +57,7 @@ export class ProxyCheckWorkerManager {
       resolve: (result: ProxyCheckResult) => void
       reject: (error: Error) => void
       timer: NodeJS.Timeout
+      onProgress?: (progress: ProxyCheckProgress) => void
     }
   > = new Map()
 
@@ -117,9 +129,13 @@ export class ProxyCheckWorkerManager {
       return
     }
 
+    if (response.type === 'progress') {
+      request.onProgress?.(response.data)
+      return
+    }
+
     clearTimeout(request.timer)
     this.pendingRequests.delete(response.id)
-
     if (response.type === 'result') {
       request.resolve(response.data)
     } else if (response.type === 'error') {
@@ -149,20 +165,26 @@ export class ProxyCheckWorkerManager {
     proxy: ProxyInfo | ProxyInfo[],
     timeout: number,
     providerType: string = 'default',
-    apiKey: string = ''
+    apiKey: string = '',
+    retryAll: boolean = false,
+    onProgress?: (progress: ProxyCheckProgress) => void
   ): Promise<ProxyCheckResult> {
     const worker = this.ensureWorker()
     const id = uuidv4()
 
     return new Promise((resolve, reject) => {
       // 设置超时定时器
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(id)
-        reject(new Error(`Proxy check timeout after ${timeout}ms`))
-      }, timeout + 1000) // 额外加 1 秒作为安全余量
+      const maxAttempts = 6
+      const timer = setTimeout(
+        () => {
+          this.pendingRequests.delete(id)
+          reject(new Error(`Proxy check timeout after ${timeout * maxAttempts}ms`))
+        },
+        (timeout + 700) * maxAttempts + 1000
+      )
 
       // 保存请求
-      this.pendingRequests.set(id, { resolve, reject, timer })
+      this.pendingRequests.set(id, { resolve, reject, timer, onProgress })
 
       // 发送消息到 worker
       worker.postMessage({
@@ -172,7 +194,8 @@ export class ProxyCheckWorkerManager {
           proxies: Array.isArray(proxy) ? proxy : [proxy],
           timeout,
           providerType,
-          apiKey
+          apiKey,
+          retryAll
         }
       })
     })

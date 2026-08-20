@@ -3,6 +3,7 @@ import { parseAllDocuments, LineCounter, isSeq, isMap, isNode } from 'yaml'
 import type { YAMLSeq } from 'yaml'
 import type { Device } from '@shared/ipc/data.types'
 import { FLOW_ENGINE_PORT, FLOW_ENGINE_HTTP_TIMEOUT_MS } from '@shared/constant/flowEngine'
+import { formatHostForUrl } from '@shared/api/address'
 import type {
   FlowApiEnvelope,
   FlowExecuteRequest,
@@ -188,15 +189,15 @@ function extractLineAnnotations(
 
 function getDeviceBaseUrl(dev: Device): string {
   const isMacvlan = dev.network_mode === 'macvlan' || dev.is_macvlan === true
-  if (isMacvlan) return `http://${dev.ip}:18185/api`
-  return `http://${dev.host_ip}:18182/android_api/v2/${dev.id}`
+  if (isMacvlan) return `http://${formatHostForUrl(dev.ip || '')}:18185/api`
+  return `http://${formatHostForUrl(dev.host_ip || '')}:18182/android_api/v2/${dev.id}`
 }
 
 async function flowPost<Req, Res>(hostIp: string, path: string, body: Req): Promise<Res> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), FLOW_ENGINE_HTTP_TIMEOUT_MS)
   try {
-    const res = await fetch(`http://${hostIp}:${FLOW_ENGINE_PORT}${path}`, {
+    const res = await fetch(`http://${formatHostForUrl(hostIp)}:${FLOW_ENGINE_PORT}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

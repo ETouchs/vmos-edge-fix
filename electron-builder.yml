@@ -1,5 +1,5 @@
-appId: com.vmos.edge.desktop
-productName: VMOS Edge
+appId: com.vmos.edge.desktop.fix
+productName: VMOS Edge Fix
 asar: true
 compression: normal
 # 将 @vmosedge/proxy-sdk 整个包从 asar 中排除，因为包含可执行文件无法在 asar 中运行
@@ -14,6 +14,8 @@ files:
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!scripts/*'
+  - '!vmos_scripts/**' # Python 源码不进入 asar，场景包由 extraResources 分发
   - '!resources/*' # resources 目录我们通过 extraFiles/extraResources 处理，不需要进 asar
   - '!**/node_modules/@vmosedge/proxy-sdk/bin/**/*' # 彻底从 asar 中排除 bin 目录，避免 SDK 误判路径
 
@@ -28,10 +30,14 @@ extraResources:
     to: flow-engine
   - from: resources/frps
     to: frps
+  - from: vmos_scripts/dist
+    to: scenes
+    filter:
+      - '*.vmos-scene'
 
 win:
   icon: build/icon.ico
-  executableName: vmos-edge
+  executableName: vmos-edge-fix
 
   extraResources:
     - from: resources/win

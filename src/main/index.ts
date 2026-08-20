@@ -2,7 +2,8 @@
  * 云手机 Electron 主进程
  */
 
-import { app, BrowserWindow, powerMonitor } from 'electron'
+import './bootstrap'
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import path from 'path'
 import fs from 'fs'
 
@@ -17,10 +18,12 @@ import {
   mediaMtxManager,
   sharedFolderManager,
   batchTaskManager,
-  frpManager
+  frpManager,
+  customSceneManager,
+  sceneProcessManager
 } from './core/store/managers'
 import { logger } from './core/logger/Logger'
-import { CONFIG_KEYS } from '@shared/constant'
+import { CONFIG_KEYS, DEFAULT_VISIBLE_NAV_MENUS } from '@shared/constant'
 import { destroyProxyCheckWorkerManager } from './core/workers/ProxyCheckWorkerManager'
 import { destroyAgentWorkerManager } from './core/workers/AgentWorkerManager'
 import { SQLiteDB } from './core/db/SQLiteDB'
@@ -67,7 +70,7 @@ const hostScannerQueue = new HostScannerQueue(10)
  * ---------------------------------------------------*/
 
 // 设置应用名称
-app.setName('VMOS Edge')
+app.setName('VMOS Edge Fix')
 
 /* -----------------------------------------------------
  * 创建窗口
@@ -105,6 +108,8 @@ function initDefaultConfigs(): void {
       [CONFIG_KEYS.PROXY_CHECK_TIMEOUT]: '10000',
       [CONFIG_KEYS.PROXY_CHECK_API_KEY]: '',
       [CONFIG_KEYS.PROXY_CHECK_PROVIDER_TYPE]: 'ipmap',
+      [CONFIG_KEYS.PROXY_ENGINE_VISIBLE]: '0',
+      [CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE]: '1',
       [CONFIG_KEYS.SCREENSHOT_STORAGE_PATH]: screenshotStoragePath,
       [CONFIG_KEYS.VIDEO_CODEC_PREFERENCE]: 'no-preference',
       [CONFIG_KEYS.RENDER_PREFERENCE]: 'low-power',
@@ -112,16 +117,21 @@ function initDefaultConfigs(): void {
       [CONFIG_KEYS.MAIN_WINDOW_SIZE]: 'standard',
       [CONFIG_KEYS.WHEEL_SPEED]: '100',
       [CONFIG_KEYS.KEEP_HOVER_MOVE]: '0',
-      [CONFIG_KEYS.APP_LANGUAGE]: app.getLocale() || 'zh-CN',
+      [CONFIG_KEYS.APP_LANGUAGE]: 'zh-CN',
       [CONFIG_KEYS.IS_STREAMING]: '0',
       [CONFIG_KEYS.THEME_MODE]: 'light',
       [CONFIG_KEYS.THEME_COLOR]: '#409eff',
       [CONFIG_KEYS.STREAM_FPS]: '60',
-      [CONFIG_KEYS.STREAM_BITRATE]: '8'
+      [CONFIG_KEYS.STREAM_BITRATE]: '8',
+      [CONFIG_KEYS.DEFAULT_VISIBLE_MENUS]: JSON.stringify(DEFAULT_VISIBLE_NAV_MENUS),
+      [CONFIG_KEYS.CUSTOM_SCENE_PYTHON_PATH]: '',
+      [CONFIG_KEYS.CUSTOM_SCENE_CONCURRENCY]: '5'
     })
 
     // 显式重置推流状态，确保客户端重启后必定关闭
     configManager.setValue(CONFIG_KEYS.IS_STREAMING, '0')
+    // Fix 版本固定使用简体中文，覆盖旧版本保存的语言配置。
+    configManager.setValue(CONFIG_KEYS.APP_LANGUAGE, 'zh-CN')
 
     logger.info('[Init] Default configs initialized')
   } catch (error) {
@@ -135,15 +145,22 @@ function initDefaultConfigs(): void {
 app.whenReady().then(async () => {
   logger.info('[App] Application is ready')
 
-  electronApp.setAppUserModelId('com.vmos.edge.desktop')
+  electronApp.setAppUserModelId('com.vmos.edge.desktop.fix')
 
   // 配置主进程请求语言头 - 从数据库获取
   Request.languageGetter = () => {
-    return configManager.getValue(CONFIG_KEYS.APP_LANGUAGE) || app.getLocale() || 'zh-CN'
+    return configManager.getValue(CONFIG_KEYS.APP_LANGUAGE) || 'zh-CN'
   }
 
   logger.info('[App] Initializing default configs...')
   initDefaultConfigs()
+
+  try {
+    // 在主窗口创建前安装随应用分发的最新场景包。
+    await customSceneManager.installBundledScenes()
+  } catch (error) {
+    logger.error('[App] Failed to install bundled custom scenes:', error)
+  }
 
   try {
     await sharedFolderManager.restoreFromConfig()
@@ -268,7 +285,40 @@ app.on('window-all-closed', () => {
   }
 })
 
-app.on('before-quit', () => {
+let sceneShutdownPrepared = false
+let sceneShutdownInProgress = false
+
+app.on('before-quit', (event) => {
+  if (!sceneShutdownPrepared && sceneProcessManager.hasActiveTasks()) {
+    event.preventDefault()
+    if (sceneShutdownInProgress) return
+
+    const result = dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '场景仍在执行',
+      message: '退出应用将停止所有正在执行和排队的场景。',
+      detail: '隐藏到托盘不会停止任务。',
+      buttons: ['取消', '停止任务并退出'],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true
+    })
+    if (result !== 1) return
+
+    sceneShutdownInProgress = true
+    void sceneProcessManager
+      .shutdown()
+      .catch((error) => {
+        logger.error('[App] Failed to stop custom scene processes:', error)
+      })
+      .finally(() => {
+        sceneShutdownPrepared = true
+        sceneShutdownInProgress = false
+        app.quit()
+      })
+    return
+  }
+
   ;(app as any).isQuitting = true
   logger.info('[App] Shutting down...')
 

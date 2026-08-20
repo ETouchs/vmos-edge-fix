@@ -17,25 +17,32 @@ import {
   type CustomProxyFormModel,
   type ParsedProxyResult
 } from '@renderer/components/proxy/customProxyTypes'
-import { buildApiUrl, API_CONFIG, getErrorMessage, request } from '@shared/api'
-import { type Device, type Proxy } from '@shared/ipc/data.types'
+import { buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
+import { type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { ipc } from '@renderer/core/ipc'
 import { RequestQueue, type RequestTask } from '@renderer/utils/requestQueue'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import {
-  applyProxyToDevice,
-  closeProxyForDevice,
   createDefaultProxyForm,
   fetchProxyCheckStrategy,
+  fetchProxyEngineConfig,
+  fetchProxyGroups,
   fetchProxyList,
   type ProxyFormModel,
   updateProxyCheckStrategy,
   buildCustomProxyPayload,
   runCustomProxyCheck,
-  saveCustomProxyWithToast
+  saveCustomProxy,
+  resolveProxyEngineType
 } from '../services/proxyService'
+import {
+  applyCustomProxyToDeviceRobust,
+  applyProxyToDeviceRobust,
+  closeProxyForDeviceRobust
+} from '../services/proxyRuntimeService'
+import { hasProxyCountry, summarizeMissingProxyCountries } from '../utils/proxySimulation'
 
 type BatchProxyMode = 'set' | 'close'
 type AssignMode = 'uniform' | 'one-to-one'
@@ -47,6 +54,9 @@ const visible = ref(false)
 const mode = ref<BatchProxyMode>('set')
 const devices = ref<Device[]>([])
 const proxyList = ref<Proxy[]>([])
+const proxyGroups = ref<Group[]>([])
+const proxyEngineVisible = ref(false)
+const defaultProxyEngineType = ref<0 | 1>(1)
 const proxyForm = ref<ProxyFormModel>(createDefaultProxyForm())
 const formRef = ref<InstanceType<typeof ElForm>>()
 const checkStrategy = ref('default')
@@ -428,9 +438,22 @@ const handleCheckStrategyChange = () => {
 }
 
 const loadSetModeResources = async () => {
-  const [proxies, strategy] = await Promise.all([fetchProxyList(), fetchProxyCheckStrategy()])
+  const [proxies, groups, strategy, engineConfig] = await Promise.all([
+    fetchProxyList(),
+    fetchProxyGroups(),
+    fetchProxyCheckStrategy(),
+    fetchProxyEngineConfig()
+  ])
   proxyList.value = proxies
+  proxyGroups.value = groups
   checkStrategy.value = strategy
+  proxyEngineVisible.value = engineConfig.visible
+  defaultProxyEngineType.value = engineConfig.defaultType
+  proxyForm.value.engineType = resolveProxyEngineType(
+    engineConfig.visible,
+    proxyForm.value.engineType,
+    engineConfig.defaultType
+  )
 }
 
 const enqueueSetProxyTasks = (
@@ -449,7 +472,7 @@ const enqueueSetProxyTasks = (
       method: 'POST',
       meta: { device },
       executor: async () => {
-        const result = await applyProxyToDevice({
+        const result = await applyProxyToDeviceRobust({
           device,
           form: deviceForm,
           proxyList: proxySnapshot,
@@ -479,7 +502,7 @@ const enqueueCloseProxyTasks = () => {
       ),
       method: 'GET',
       meta: { device },
-      executor: async () => closeProxyForDevice(device, t('cloudPhone.proxyCloseSuccess'))
+      executor: async () => closeProxyForDeviceRobust(device, t('cloudPhone.proxyCloseSuccess'))
     })
   })
 }
@@ -488,7 +511,8 @@ const enqueueCustomProxyTasks = (
   parsed: ParsedProxyResult,
   formSnapshot: ProxyFormModel,
   proxyInfoSnapshot: Record<string, any> | null,
-  isRestartSnapshot: boolean
+  isRestartSnapshot: boolean,
+  proxyId?: string
 ) => {
   const params = buildCustomProxyPayload(
     parsed,
@@ -509,11 +533,13 @@ const enqueueCustomProxyTasks = (
       method: 'POST',
       meta: { device },
       executor: async () => {
-        await request.post(
-          buildApiUrl(device.host_ip || '', `${API_CONFIG.PATHS.SET_PROXY}/${device.db_id || ''}`),
+        await applyCustomProxyToDeviceRobust({
+          device,
           params,
-          { timeout: 2 * 60 * 1000 }
-        )
+          restartRequired: isRestartSnapshot,
+          restartFailedMessage: t('cloudPhone.restartFailed'),
+          proxyId
+        })
         return { message: t('cloudPhone.proxySetSuccess') }
       }
     })
@@ -545,6 +571,29 @@ const handleSubmit = async () => {
         return
       }
     }
+
+    if (proxyForm.value.ipSimulatorDisabled) {
+      if (proxyMode.value === 'custom') {
+        if (!hasProxyCountry(customProxyInfo.value)) {
+          ElMessage.warning(t('cloudPhone.proxyCountryRequired'))
+          return
+        }
+      } else {
+        const proxyIds = isOneToOne.value
+          ? devices.value.map((device) => deviceProxyMap.value[device.db_id || '']).filter(Boolean)
+          : [proxyForm.value.id]
+        const missing = summarizeMissingProxyCountries(proxyIds, proxyList.value)
+        if (missing.deviceCount > 0) {
+          ElMessage.warning(
+            t('cloudPhone.batchProxyCountryRequired', {
+              proxyCount: missing.proxyCount,
+              deviceCount: missing.deviceCount
+            })
+          )
+          return
+        }
+      }
+    }
   }
 
   resetExecutionState()
@@ -557,16 +606,24 @@ const handleSubmit = async () => {
         ElMessage.warning(t('cloudPhone.parseFailed'))
         return
       }
+      let savedProxyId: string | undefined
+      try {
+        const saveResult = await saveCustomProxy(
+          customProxyForm.value,
+          customProxyForm.value.parsed
+        )
+        savedProxyId = (saveResult.data as Proxy | undefined)?.id
+        if (!saveResult.success) ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+      } catch {
+        ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+      }
+
       enqueueCustomProxyTasks(
         customProxyForm.value.parsed,
         { ...proxyForm.value },
         customProxyInfo.value,
-        proxyForm.value.ipSimulatorDisabled ? isRestart.value : false
-      )
-      saveCustomProxyWithToast(
-        customProxyForm.value,
-        customProxyForm.value.parsed,
-        t('cloudPhone.proxySavedButFailed')
+        proxyForm.value.ipSimulatorDisabled ? isRestart.value : false,
+        savedProxyId
       )
     } else {
       enqueueSetProxyTasks(
@@ -729,6 +786,7 @@ defineExpose({
           v-model="deviceProxyMap"
           :devices="devices"
           :proxy-list="proxyList"
+          :proxy-groups="proxyGroups"
           :disabled="isFormReadonly"
           :checking-set="checkingDevices"
           @check-proxy="handleCheckDeviceProxy"
@@ -738,6 +796,8 @@ defineExpose({
         <ProxyFormFields
           :form="proxyForm"
           :proxy-list="proxyList"
+          :proxy-groups="proxyGroups"
+          :engine-visible="proxyEngineVisible"
           :disabled="isFormReadonly"
           :test-result="testResult"
           :checking="checking"

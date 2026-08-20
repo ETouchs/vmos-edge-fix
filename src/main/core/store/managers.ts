@@ -9,6 +9,7 @@ import { ConfigManager } from './modules/ConfigManager'
 import { ImageManager } from './modules/ImageManager'
 import { AdiManager } from './modules/AdiManager'
 import { ProxyManager } from './modules/ProxyManager'
+import { ProxyUsageManager } from './modules/ProxyUsageManager'
 import { GroupControlManager } from './modules/GroupControlManager'
 import { MediaMtxManager } from './modules/MediaMtxManager'
 import { AutomationScriptManager } from './modules/AutomationScriptManager'
@@ -17,6 +18,8 @@ import { SharedFolderManager } from './modules/SharedFolderManager'
 import { WorkflowManager } from './modules/WorkflowManager'
 import { BatchTaskManager } from './modules/BatchTaskManager'
 import { FrpManager } from './modules/FrpManager'
+import { CustomSceneManager } from './modules/CustomSceneManager'
+import { SceneProcessManager } from './modules/SceneProcessManager'
 import { logger } from '../logger'
 
 // 重新导出类型，保持向后兼容
@@ -32,6 +35,7 @@ class Managers {
   public readonly imageManager: ImageManager
   public readonly adiManager: AdiManager
   public readonly proxyManager: ProxyManager
+  public readonly proxyUsageManager: ProxyUsageManager
   public readonly groupControlManager: GroupControlManager
   public readonly mediaMtxManager: MediaMtxManager
   public readonly automationScriptManager: AutomationScriptManager
@@ -40,18 +44,26 @@ class Managers {
   public readonly workflowManager: WorkflowManager
   public readonly batchTaskManager: BatchTaskManager
   public readonly frpManager: FrpManager
+  public readonly customSceneManager: CustomSceneManager
+  public readonly sceneProcessManager: SceneProcessManager
   private constructor() {
     logger.info('[Managers] Initializing managers...')
     this.configManager = new ConfigManager()
     // 按照依赖顺序初始化
     this.adiManager = new AdiManager()
     this.proxyManager = new ProxyManager()
+    this.proxyUsageManager = new ProxyUsageManager()
     this.mediaMtxManager = new MediaMtxManager()
     this.automationScriptManager = new AutomationScriptManager()
-    this.deviceManager = new DeviceManager(this.configManager)
+    this.customSceneManager = new CustomSceneManager(this.configManager)
+    this.sceneProcessManager = new SceneProcessManager(this.customSceneManager, this.configManager)
+    this.customSceneManager.setActiveSceneChecker((sceneId) =>
+      this.sceneProcessManager.hasActiveScene(sceneId)
+    )
+    this.deviceManager = new DeviceManager(this.configManager, this.proxyUsageManager)
     this.hostManager = new HostManager(this.deviceManager)
     this.sharedFolderManager = new SharedFolderManager(this.configManager)
-    this.groupManager = new GroupManager(this.hostManager, this.deviceManager)
+    this.groupManager = new GroupManager(this.hostManager, this.deviceManager, this.proxyManager)
     this.imageManager = new ImageManager(this.configManager)
     this.groupControlManager = new GroupControlManager()
     this.udpScanner = new UDPScanner()
@@ -79,6 +91,7 @@ export const configManager = managers.configManager
 export const imageManager = managers.imageManager
 export const adiManager = managers.adiManager
 export const proxyManager = managers.proxyManager
+export const proxyUsageManager = managers.proxyUsageManager
 export const groupControlManager = managers.groupControlManager
 export const mediaMtxManager = managers.mediaMtxManager
 export const automationScriptManager = managers.automationScriptManager
@@ -87,3 +100,5 @@ export const sharedFolderManager = managers.sharedFolderManager
 export const workflowManager = managers.workflowManager
 export const batchTaskManager = managers.batchTaskManager
 export const frpManager = managers.frpManager
+export const customSceneManager = managers.customSceneManager
+export const sceneProcessManager = managers.sceneProcessManager

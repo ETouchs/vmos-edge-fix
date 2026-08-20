@@ -7,6 +7,7 @@ import CopyText from './copyText/index.vue'
 import UploadCert from './uploadCert/index.vue'
 import VmosTabs from './tabs/index.vue'
 import VmosJson from './json/index.vue'
+import ProxyCascader from './proxyCascader/index.vue'
 
 // 导出全局组件映射
 export const globalComponents: { [key: string]: Component } = {
@@ -18,6 +19,7 @@ export const globalComponents: { [key: string]: Component } = {
   UploadCert,
   VmosTabs,
   VmosJson,
+  ProxyCascader
 }
 
 // 导出组件，方便按需导入
@@ -30,4 +32,5 @@ export {
   UploadCert,
   VmosTabs,
   VmosJson,
+  ProxyCascader
 }

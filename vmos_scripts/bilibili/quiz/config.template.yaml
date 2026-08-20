@@ -1,0 +1,73 @@
+# 启动 B 站并进入转正答题页面。
+navigation:
+  # true：确认不在答题页后仍跳过“我的”和“挑战转正答题”点击。
+  skip: false
+  # 启动或点击成功后等待页面稳定的秒数，不能小于 0。
+  delay: 3
+  # 查找无障碍节点的最长等待时间，单位为毫秒，不能小于 0。
+  node_wait_timeout: 15000
+
+# RapidOCR 页面识别和普通题提取。
+ocr:
+  # OCR 文本最低置信度，范围为 0～1。
+  min_score: 0.5
+  # 每题固定提取的选项数；null 表示按行间距自动判断，最多 6 项。
+  option_count: null
+
+# 普通题文本模型，使用 OpenAI 兼容接口。
+answer_model:
+  # 认证 Key；为空时读取 DASHSCOPE_API_KEY。
+  api_key: ""
+  # OpenAI 兼容接口基础地址。
+  base_url: "https://llm-tpf0t4m9ig03zk9z.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  # 低时延文本答题模型名称。
+  name: "qwen-plus"
+  # 单次请求超时秒数，必须大于 0。
+  timeout: 60
+  # 模型答案最低置信度，范围为 0～1。
+  min_confidence: 0.65
+
+# 验证码小型候选卡片组合图视觉模型。
+captcha_model:
+  # 认证 Key；为空时读取 DASHSCOPE_API_KEY，各地域 Key 可能不同。
+  api_key: ""
+  # 华北 2 Workspace API 地址；导入后替换真实 WorkspaceId。
+  base_url: "https://llm-tpf0t4m9ig03zk9z.cn-beijing.maas.aliyuncs.com/api/v1"
+  # 只对小型组合图进行字形匹配的视觉模型。
+  name: "qwen3.7-plus-2026-05-26"
+  # 单次请求超时秒数，必须大于 0。
+  timeout: 60
+  # 整体匹配最低置信度，范围为 0～1。
+  min_confidence: 0.65
+  # 每个目标字形匹配的最低置信度，范围为 0～1。
+  min_match_confidence: 0.65
+
+# 多个 VMOS 任务共享的 SQLite 题库。
+question_bank:
+  # 相对路径以当前 config.yaml 所在目录为基准；也允许使用绝对路径。
+  path: "quiz_bank.sqlite3"
+
+# 答案、验证码和按钮点击行为。
+click:
+  # 相对 OCR 框或本地候选锚点的最大随机偏移像素，必须大于 0。
+  jitter: 10
+  # 答案或页面控件点击成功后，等待 Android 页面响应的固定毫秒数；0 表示不等待。
+  page_transition_delay_ms: 500
+
+# 任务执行方式和停止条件。
+execution:
+  # true：执行截图、OCR、题库查询和必要模型调用，但不点击、不写题库。
+  dry_run: false
+  # true：完成一轮处理后退出；false：持续处理。
+  once: false
+  # 成功点击多少次答案后结束；0 表示不限制。
+  max_questions: 0
+  # 固定随机种子；null 表示每次使用不同随机序列。
+  random_seed: null
+  # 页面跳转缓冲结束或可恢复分支处理后，下一轮截图前的唯一随机等待区间。
+  retry_interval_range: "1,2"
+
+# 日志输出。
+logging:
+  # 可选 DEBUG、INFO、WARNING、ERROR；统一写入 stdout。
+  level: "DEBUG"

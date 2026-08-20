@@ -1,0 +1,220 @@
+schema_version: 1
+groups:
+  - id: navigation
+    label: 页面导航
+    description: 控制 B 站启动、页面跳转和无障碍节点等待。
+    fields:
+      - path: navigation.skip
+        label: 跳过页面导航
+        description: 确认不在答题页后，是否跳过“我的”和“挑战转正答题”点击。
+        type: boolean
+        widget: switch
+      - path: navigation.delay
+        label: 页面稳定等待
+        description: 启动或点击成功后等待页面稳定的时间。
+        type: number
+        widget: number
+        minimum: 0
+        step: 0.5
+        unit: 秒
+      - path: navigation.node_wait_timeout
+        label: 节点等待超时
+        description: 查找无障碍节点的最长等待时间。
+        type: integer
+        widget: number
+        minimum: 0
+        step: 100
+        unit: 毫秒
+
+  - id: ocr
+    label: OCR 识别
+    description: 配置页面文字识别和题目选项提取。
+    fields:
+      - path: ocr.min_score
+        label: 最低置信度
+        description: 低于该分数的 OCR 文字不会参与题目解析。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+      - path: ocr.option_count
+        label: 固定选项数
+        description: 未设置时按行间距自动判断，最多识别 6 项。
+        type: integer
+        widget: number
+        nullable: true
+        minimum: 2
+        maximum: 6
+        step: 1
+        unit: 项
+
+  - id: answer_model
+    label: 普通题模型
+    description: 普通题未命中题库时使用的 OpenAI 兼容文本模型。
+    fields:
+      - path: answer_model.api_key
+        label: API Key
+        description: 留空时读取运行环境中的 DASHSCOPE_API_KEY。
+        type: string
+        widget: password
+        placeholder: 留空则使用环境变量
+      - path: answer_model.base_url
+        label: 接口地址
+        description: OpenAI 兼容接口的基础地址，必须使用 HTTP 或 HTTPS。
+        type: string
+        widget: url
+      - path: answer_model.name
+        label: 模型名称
+        description: 用于普通题决策的文本模型名称。
+        type: string
+        widget: text
+      - path: answer_model.timeout
+        label: 请求超时
+        description: 单次文本模型请求的最长等待时间。
+        type: number
+        widget: number
+        minimum: 0.1
+        step: 1
+        unit: 秒
+      - path: answer_model.min_confidence
+        label: 最低答案置信度
+        description: 低于该分数的模型答案不会被自动点击。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+
+  - id: captcha_model
+    label: 验证码模型
+    description: 验证码候选卡片组合图使用的视觉模型。
+    fields:
+      - path: captcha_model.api_key
+        label: API Key
+        description: 留空时读取运行环境中的 DASHSCOPE_API_KEY。
+        type: string
+        widget: password
+        placeholder: 留空则使用环境变量
+      - path: captcha_model.base_url
+        label: 接口地址
+        description: DashScope Workspace API 地址，需替换真实 WorkspaceId。
+        type: string
+        widget: url
+      - path: captcha_model.name
+        label: 模型名称
+        description: 用于验证码字形匹配的视觉模型名称。
+        type: string
+        widget: text
+      - path: captcha_model.timeout
+        label: 请求超时
+        description: 单次视觉模型请求的最长等待时间。
+        type: number
+        widget: number
+        minimum: 0.1
+        step: 1
+        unit: 秒
+      - path: captcha_model.min_confidence
+        label: 整体最低置信度
+        description: 验证码整体匹配结果的最低可接受分数。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+      - path: captcha_model.min_match_confidence
+        label: 单字最低置信度
+        description: 每个目标字形匹配的最低可接受分数。
+        type: number
+        widget: number
+        minimum: 0
+        maximum: 1
+        step: 0.01
+
+  - id: question_bank
+    label: 题库
+    description: 多个 VMOS 任务共享的 SQLite 题库位置。
+    fields:
+      - path: question_bank.path
+        label: 题库路径
+        description: 相对路径以 config.yaml 所在目录为基准，也可填写绝对路径。
+        type: string
+        widget: path
+        placeholder: quiz_bank.sqlite3
+
+  - id: click
+    label: 点击行为
+    description: 控制答案、验证码和页面按钮的点击参数。
+    fields:
+      - path: click.jitter
+        label: 最大随机偏移
+        description: 点击点相对识别框或本地候选锚点的最大随机偏移。
+        type: integer
+        widget: number
+        minimum: 1
+        step: 1
+        unit: 像素
+      - path: click.page_transition_delay_ms
+        label: 页面跳转缓冲
+        description: 点击成功后等待 Android 页面开始响应的固定时间。
+        type: integer
+        widget: number
+        minimum: 0
+        step: 100
+        unit: 毫秒
+
+  - id: execution
+    label: 执行方式
+    description: 控制安全模式、处理轮数和停止条件。
+    fields:
+      - path: execution.dry_run
+        label: 安全试运行
+        description: 执行识别和必要模型调用，但不点击设备、不写入题库。
+        type: boolean
+        widget: switch
+      - path: execution.once
+        label: 仅处理一轮
+        description: 完成一轮页面处理后退出，不持续循环。
+        type: boolean
+        widget: switch
+      - path: execution.max_questions
+        label: 最大答题数
+        description: 成功点击指定数量答案后结束，0 表示不限制。
+        type: integer
+        widget: number
+        minimum: 0
+        step: 1
+        unit: 题
+      - path: execution.random_seed
+        label: 随机种子
+        description: 未设置时每次使用不同随机序列。
+        type: integer
+        widget: number
+        nullable: true
+        step: 1
+      - path: execution.retry_interval_range
+        label: 重试等待区间
+        description: 可恢复分支处理后，下一轮截图前的随机等待范围。
+        type: number_range
+        widget: number_range
+        step: 0.1
+        unit: 秒
+
+  - id: logging
+    label: 日志
+    description: 控制场景输出到 stdout 的日志详细程度。
+    fields:
+      - path: logging.level
+        label: 日志级别
+        description: DEBUG 最详细，ERROR 仅输出错误。
+        type: string
+        widget: select
+        options:
+          - label: DEBUG
+            value: DEBUG
+          - label: INFO
+            value: INFO
+          - label: WARNING
+            value: WARNING
+          - label: ERROR
+            value: ERROR

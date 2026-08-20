@@ -1,9 +1,11 @@
 import { ref, shallowRef } from 'vue'
 import { ipc } from '@renderer/core/ipc'
-import type { Proxy } from '@shared/ipc/data.types'
+import type { Group, Proxy } from '@shared/ipc/data.types'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import {
   fetchProxyCheckStrategy,
+  fetchProxyEngineConfig,
+  fetchProxyGroups,
   fetchProxyList,
   updateProxyCheckStrategy,
   type ProxyFormModel
@@ -20,6 +22,8 @@ interface ProxyCheckResponse {
 interface UseCreateProxyDeps {
   fetchProxyList: typeof fetchProxyList
   fetchProxyCheckStrategy: typeof fetchProxyCheckStrategy
+  fetchProxyEngineConfig?: typeof fetchProxyEngineConfig
+  fetchProxyGroups?: typeof fetchProxyGroups
   updateProxyCheckStrategy: typeof updateProxyCheckStrategy
   checkProxy: (payload: unknown) => Promise<ProxyCheckResponse>
 }
@@ -37,11 +41,16 @@ export const useCreateProxy = (
   deps: UseCreateProxyDeps = {
     fetchProxyList,
     fetchProxyCheckStrategy,
+    fetchProxyEngineConfig,
+    fetchProxyGroups,
     updateProxyCheckStrategy,
     checkProxy: (payload: unknown) => ipc.invoke<any>(PROXY_EVENTS.CHECK_PROXY, payload)
   }
 ) => {
   const proxyList = ref<Proxy[]>([])
+  const proxyGroups = ref<Group[]>([])
+  const proxyEngineVisible = shallowRef(false)
+  const defaultProxyEngineType = shallowRef<0 | 1>(1)
   const checkStrategy = shallowRef('default')
   const checking = shallowRef(false)
   const testResult = ref<null | { success: boolean; data?: Record<string, any>; error?: string }>(
@@ -49,13 +58,21 @@ export const useCreateProxy = (
   )
 
   const load = async () => {
-    const [list, strategy] = await Promise.all([
+    const [list, groups, strategy, engineConfig] = await Promise.all([
       deps.fetchProxyList(),
-      deps.fetchProxyCheckStrategy()
+      (deps.fetchProxyGroups || (() => Promise.resolve([])))(),
+      deps.fetchProxyCheckStrategy(),
+      (
+        deps.fetchProxyEngineConfig ||
+        (() => Promise.resolve({ visible: false, defaultType: 1 as const }))
+      )()
     ])
 
     proxyList.value = list
+    proxyGroups.value = groups
     checkStrategy.value = strategy
+    proxyEngineVisible.value = engineConfig.visible
+    defaultProxyEngineType.value = engineConfig.defaultType
   }
 
   const clearTestResult = () => {
@@ -116,6 +133,9 @@ export const useCreateProxy = (
 
   return {
     proxyList,
+    proxyGroups,
+    proxyEngineVisible,
+    defaultProxyEngineType,
     checkStrategy,
     checking,
     testResult,

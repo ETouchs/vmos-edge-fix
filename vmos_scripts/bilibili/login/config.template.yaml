@@ -1,0 +1,74 @@
+# BI 站启动、弹窗处理、生日选择和国家列表滚动。
+navigation:
+  # 按包名启动应用后等待页面稳定的秒数；0 表示立即检查页面，最大 60 秒。
+  start_delay: 1
+  # 点击语言、协议、生日、国家等页面控件后等待的秒数；0 表示不等待，最大 60 秒。
+  page_delay: 2
+  # 设置手机号后等待输入框更新的秒数；最大 60 秒，短信码提交前始终至少等待 2 秒。
+  input_delay: 1
+  # 单次等待无障碍节点出现的最长毫秒数；0 表示不等待，最大 120000 毫秒。
+  node_wait_timeout: 15000
+  # 国家列表向下滚动的最大次数，范围 1～500，超过后终止本次号码使用。
+  country_scroll_limit: 200
+  # 随机生日的最小、最大年份，均为闭区间整数年份。
+  birthday_year_range: "1989,1998"
+
+# RapidOCR 页面与验证码提示文案识别。
+ocr:
+  # 参与页面分类的最低 OCR 置信度，范围为 0～1。
+  min_score: 0.5
+
+# 点选验证码候选卡片使用的 DashScope 视觉模型。
+captcha_model:
+  # 认证 Key；为空时读取 DASHSCOPE_API_KEY。
+  api_key: ""
+  # DashScope Workspace API 地址，必须使用 HTTP 或 HTTPS。
+  base_url: "https://llm-tpf0t4m9ig03zk9z.cn-beijing.maas.aliyuncs.com/api/v1"
+  # 用于小型验证码组合图字形匹配的视觉模型名称。
+  name: "qwen3.7-plus-2026-05-26"
+  # 单次视觉模型请求超时秒数，范围大于 0 且不超过 300 秒。
+  timeout: 60
+
+# 点选和滑块验证码的安全门与设备动作参数。
+captcha:
+  # 整体识别最低置信度，范围为 0～1，低于阈值不点击或滑动。
+  min_confidence: 0.65
+  # 点选验证码每个目标的最低置信度，范围为 0～1。
+  min_match_confidence: 0.65
+  # 同一登录提交最多处理的验证码轮数，范围 1～20。
+  max_attempts: 5
+  # 点选验证码每个目标点击后的等待秒数；0 表示连续点击，最大 60 秒。
+  click_interval: 1
+  # 滑块从起点移动到终点的持续时间，范围 1～10000 毫秒。
+  swipe_duration_ms: 800
+  # 点选坐标相对候选锚点的最大随机偏移像素，范围 1～100。
+  click_jitter: 8
+
+# Grizzly SMS 接码服务；服务固定为 bilibili（zs）。
+sms:
+  # Grizzly API Key；为空时读取 GRIZZLY_SMS_API_KEY。
+  api_key: ""
+  # 单号最高可接受价格，使用 Grizzly 账户结算币种；服务端超过该值时拒绝取号。
+  max_price: 1
+  # 单次 Grizzly HTTP 请求超时秒数，范围大于 0 且不超过 60 秒。
+  request_timeout: 15
+  # 未收到短信时两次状态查询之间的等待秒数，范围大于 0 且不超过 30 秒。
+  poll_interval: 1
+  # 每轮独立等待短信的时限，范围 60～600 秒；从倒计时确认成功后开始计时。
+  round_timeout: 60
+  # 单号码最大发码轮数，范围 1～5；每轮超时后才进入取消与重发决策。
+  verification_round_limit: 5
+  # 明确取消当前激活后允许换号的次数，范围 0～3；1 表示总计最多使用 2 个号码。
+  number_retry_limit: 1
+
+# 执行安全和随机控制。
+execution:
+  # true：只截图、OCR、校验配置并记录下一步计划，不取号、不点击、不输入。
+  dry_run: true
+  # 固定生日和点击偏移随机序列；null 表示每次运行使用不同随机序列。
+  random_seed: null
+
+# 日志输出。
+logging:
+  # 可选 DEBUG、INFO、WARNING、ERROR；统一写入 stdout。
+  level: "DEBUG"

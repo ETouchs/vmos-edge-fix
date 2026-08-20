@@ -21,6 +21,7 @@
 import { shallowRef, watch, onBeforeUnmount, type Ref } from 'vue'
 import type { Device } from '@shared/ipc/data.types'
 import { BUNDLED_FLOW_ENGINE_VERSION_CODE, FLOW_ENGINE_PORT } from '@shared/constant/flowEngine'
+import { formatHostForUrl } from '@shared/api/address'
 
 const HEALTH_POLL_INTERVAL_MS = 30 * 1000
 
@@ -63,7 +64,7 @@ export function useFlowEngineHealth(device: Ref<Device | null>) {
   let abortController: AbortController | null = null
 
   function buildUrl(d: Device): string {
-    return `http://${d.host_ip}:${FLOW_ENGINE_PORT}/health`
+    return `http://${formatHostForUrl(d.host_ip || '')}:${FLOW_ENGINE_PORT}/health`
   }
 
   // ── 状态转换函数(约束 status ↔ version 的绑定关系,防止调用点误用)──

@@ -51,6 +51,24 @@
         </el-button>
       </div>
 
+      <div class="sidebar-tree-controls">
+        <div class="active-only-control">
+          <span>{{ t('cloudPhone.activeDevicesOnly') }}</span>
+          <el-switch v-model="activeOnly" size="small" @change="handleActiveOnlyChange" />
+        </div>
+        <el-tooltip
+          :content="t(isAllTreeExpanded ? 'cloudPhone.collapseAll' : 'cloudPhone.expandAll')"
+          placement="top"
+        >
+          <el-button
+            text
+            circle
+            :icon="isAllTreeExpanded ? ArrowDownBold : ArrowRightBold"
+            @click="handleToggleExpandAll"
+          />
+        </el-tooltip>
+      </div>
+
       <!-- 选中操作条（勾选后出现） -->
       <div v-if="checkedMovableIds.length > 0" class="selection-bar">
         <span class="selection-bar-text">
@@ -383,26 +401,30 @@
           :class="{ 'is-expanded': isBatchPanelExpanded }"
         >
           <div class="batch-operations-content">
-            <template v-for="(item, index) in getBatchOperationItems()" :key="item.command">
-              <el-divider v-if="item.divided && index > 0" direction="vertical" />
-              <el-button
-                text
-                @click="handleDeviceDropdownClick(item.command, selectedRows as Device[])"
-                class="batch-operation-btn"
-              >
-                <svg-icon :name="item.command" v-if="item.command" style="margin-right: 3px" />
-                {{ item.label }}
-              </el-button>
-            </template>
-            <el-divider direction="vertical" />
-            <el-button
-              text
-              class="batch-operation-btn"
-              @click="handleDeviceDropdownClick('batch-execute', selectedRows as Device[])"
+            <el-dropdown
+              v-for="group in batchOperationGroups"
+              :key="group.label"
+              trigger="hover"
+              @command="(command) => handleDeviceDropdownClick(command, selectedRows as Device[])"
             >
-              <el-icon style="margin-right: 3px"><VideoPlay /></el-icon>
-              {{ t('taskCenter.batchExecute.title') }}
-            </el-button>
+              <el-button text class="batch-operation-btn batch-operation-group-btn">
+                {{ group.label }}
+                <el-icon class="batch-operation-group-arrow"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu class="batch-operation-menu">
+                  <el-dropdown-item
+                    v-for="item in group.items"
+                    :key="item.command"
+                    :command="item.command"
+                    :class="{ 'is-danger': item.command === 'delete' }"
+                  >
+                    <svg-icon :name="item.icon" style="margin-right: 5px" />
+                    {{ item.label }}
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
       </div>
@@ -459,6 +481,8 @@
     <BackupDialog ref="backupDialogRef" />
     <SetProxy ref="setProxyRef" />
     <BatchProxy ref="batchProxyRef" />
+    <BatchProxyCheck ref="batchProxyCheckRef" />
+    <StartProgress ref="startProgressRef" />
     <SetTimeZoneLanguage ref="setTimeZoneLanguageRef" />
     <ExecCommand ref="execCommandRef" />
     <BatchExecuteScript ref="batchExecuteScriptRef" />
@@ -490,6 +514,8 @@ import {
   Check,
   RefreshRight,
   ArrowDown,
+  ArrowDownBold,
+  ArrowRightBold,
   Filter,
   Connection
 } from '@element-plus/icons-vue'
@@ -526,6 +552,8 @@ import CreateCloud from './components/CreateCloud.vue'
 import BatchInstall from './modules/batchInstall.vue'
 import SetProxy from './modules/setProxy.vue'
 import BatchProxy from './modules/batchProxy.vue'
+import BatchProxyCheck from './modules/batchProxyCheck.vue'
+import StartProgress from './modules/startProgress.vue'
 import { copyToClipboard } from '@renderer/utils/index'
 import { ipc } from '@renderer/core/ipc'
 import { DATA_EVENTS } from '@shared/ipc/data.types'
@@ -549,6 +577,7 @@ import CopyInfoDialog from './modules/copyInfoDialog.vue'
 import BatchExecuteDialog from './components/BatchExecuteDialog.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { formatHostPort } from '@shared/api'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -578,6 +607,8 @@ const deviceInfoRef = ref<InstanceType<typeof DeviceInfo>>()
 const backupDialogRef = ref<InstanceType<typeof BackupDialog>>()
 const setProxyRef = ref<InstanceType<typeof SetProxy>>()
 const batchProxyRef = ref<InstanceType<typeof BatchProxy>>()
+const batchProxyCheckRef = ref<InstanceType<typeof BatchProxyCheck>>()
+const startProgressRef = ref<InstanceType<typeof StartProgress>>()
 const modifyPositionRef = ref<InstanceType<typeof ModifyPosition>>()
 const setTimeZoneLanguageRef = ref<InstanceType<typeof SetTimeZoneLanguage>>()
 const modifySystemPropertiesRef = ref<InstanceType<typeof ModifySystemProperties>>()
@@ -626,7 +657,7 @@ const DeviceTypeMap = computed(() => {
   }
 })
 const treeHeight = ref(500)
-const isBatchPanelExpanded = ref(false)
+const isBatchPanelExpanded = ref(true)
 const batchPanelHeight = ref(0)
 
 // ==========================================
@@ -640,6 +671,8 @@ const {
   searchText,
   isTreeDataLoaded,
   expandedKeys,
+  activeOnly,
+  visibleDeviceIds,
   hostIpMap,
   allHostsMap,
   loadTree,
@@ -649,6 +682,8 @@ const {
   formatTreeLabel,
   groupingMode,
   setGroupingMode,
+  getVisibleExpandableKeys,
+  getAncestorKeys,
   getRunningCountByHostIp,
   getFilteredChildCount
 } = useCloudTree(() => onDataChangedHandler.value?.())
@@ -683,8 +718,71 @@ const {
   handleInvertSelection,
   handleCancelSelection,
   handleGridSelectionChange,
+  clearHiddenDevices,
   syncCheckedKeys
 } = useCloudSelection(treeRef, deviceFilter, deviceTypeFilter, viewMode, tableRef, searchText)
+
+const expandedKeysBeforeActiveOnly = ref<string[] | null>(null)
+const previousVisibleActiveDeviceIds = ref<Set<string>>(new Set())
+const isAllTreeExpanded = computed(() => {
+  const expandableKeys = getVisibleExpandableKeys()
+  return (
+    expandableKeys.length > 0 && expandableKeys.every((key) => expandedKeys.value.includes(key))
+  )
+})
+
+const applyExpandedKeys = (keys: Iterable<string>) => {
+  const nextKeys = Array.from(new Set(keys))
+  expandedKeys.value = nextKeys
+  treeRef.value?.setExpandedKeys(nextKeys)
+}
+
+const refreshSelectionForVisibleTree = () => {
+  handleCheckChange(searchText.value ? 'filter' : 'sync')
+  syncCheckedKeys()
+  updateCheckedMovable()
+}
+
+const syncActiveOnlyTreeState = () => {
+  if (!activeOnly.value) return
+
+  const currentVisibleIds = new Set(visibleDeviceIds.value)
+  const newlyVisibleIds = Array.from(currentVisibleIds).filter(
+    (id) => !previousVisibleActiveDeviceIds.value.has(id)
+  )
+  clearHiddenDevices(currentVisibleIds)
+
+  if (newlyVisibleIds.length > 0) {
+    applyExpandedKeys([...expandedKeys.value, ...getAncestorKeys(newlyVisibleIds)])
+  }
+  previousVisibleActiveDeviceIds.value = currentVisibleIds
+}
+
+const handleActiveOnlyChange = (enabled: boolean) => {
+  if (enabled) {
+    expandedKeysBeforeActiveOnly.value = [...expandedKeys.value]
+    previousVisibleActiveDeviceIds.value = new Set()
+    nextTick(() => {
+      clearHiddenDevices(visibleDeviceIds.value)
+      applyExpandedKeys(getVisibleExpandableKeys())
+      previousVisibleActiveDeviceIds.value = new Set(visibleDeviceIds.value)
+      refreshSelectionForVisibleTree()
+    })
+    return
+  }
+
+  const restoredExpandedKeys = expandedKeysBeforeActiveOnly.value || []
+  expandedKeysBeforeActiveOnly.value = null
+  previousVisibleActiveDeviceIds.value = new Set()
+  nextTick(() => {
+    applyExpandedKeys(restoredExpandedKeys)
+    refreshSelectionForVisibleTree()
+  })
+}
+
+const handleToggleExpandAll = () => {
+  applyExpandedKeys(isAllTreeExpanded.value ? [] : getVisibleExpandableKeys())
+}
 
 // 跟踪当前模式下可移动的勾选项（主机模式=主机ID，云机模式=设备ID）
 const checkedMovableIds = ref<string[]>([])
@@ -724,6 +822,7 @@ const onTreeCheck = () => {
 // 搜索状态下使用 'filter' 模式，避免数据事件（如状态变更）重置用户的筛选选中
 onDataChangedHandler.value = () => {
   nextTick(() => {
+    syncActiveOnlyTreeState()
     handleCheckChange(searchText.value ? 'filter' : 'sync')
     syncCheckedKeys()
     updateCheckedMovable()
@@ -758,6 +857,8 @@ const {
     deviceCloneRef,
     setProxyRef,
     batchProxyRef,
+    batchProxyCheckRef,
+    startProgressRef,
     setTimeZoneLanguageRef,
     modifySystemPropertiesRef,
     execCommandRef,
@@ -769,6 +870,54 @@ const {
     batchExecuteVisible
   }
 )
+
+const batchOperationGroups = computed(() => {
+  const itemMap = new Map(
+    getBatchOperationItems().map((item) => [item.command, { ...item, icon: item.command }])
+  )
+  itemMap.set('batch-execute', {
+    label: t('taskCenter.batchExecute.title'),
+    command: 'batch-execute',
+    icon: 'execute-command'
+  })
+
+  const groups = [
+    {
+      label: t('cloudPhone.batchOperationProxyNetwork'),
+      commands: ['batch-set-proxy', 'batch-close-proxy', 'batch-proxy-check']
+    },
+    {
+      label: t('cloudPhone.batchOperationFile'),
+      commands: ['batch-install', 'batch-upload']
+    },
+    {
+      label: t('cloudPhone.batchOperationRunControl'),
+      commands: ['start', 'restart', 'shutdown', 'delete']
+    },
+    {
+      label: t('cloudPhone.batchOperationDeviceManagement'),
+      commands: ['backup', 'renew', 'reset', 'modify-location', 'modify-system-properties']
+    },
+    {
+      label: t('cloudPhone.batchOperationScript'),
+      commands: ['execute-command', 'batch-execute']
+    },
+    {
+      label: t('cloudPhone.batchOperationWindowInfo'),
+      commands: ['copy-info', 'cast', 'sort', 'close-window']
+    }
+  ]
+
+  return groups
+    .map((group) => ({
+      label: group.label,
+      items: group.commands.flatMap((command) => {
+        const item = itemMap.get(command)
+        return item ? [item] : []
+      })
+    }))
+    .filter((group) => group.items.length > 0)
+})
 
 const { isGroupControl } = useGroupControl(selectedRows)
 
@@ -879,8 +1028,9 @@ watch(
   }
 )
 
-const handleRefresh = () => {
-  loadTree()
+const handleRefresh = async () => {
+  await loadTree()
+  onDataChangedHandler.value?.()
 }
 
 const handleOpenGroupWindow = (device: Device) => {
@@ -970,11 +1120,11 @@ const getDeviceIpAdb = (device: Device): string => {
     }
     const ip = device.ip || ''
     const adbPort = MacvlanPortMap.adb
-    return ip && adbPort ? `${ip}:${adbPort}` : ''
+    return ip && adbPort ? formatHostPort(ip, adbPort) : ''
   } else {
     const hostIp = device.host_ip || ''
     const adb = device.adb
-    return hostIp && adb ? `${hostIp}:${adb}` : ''
+    return hostIp && adb ? formatHostPort(hostIp, adb) : ''
   }
 }
 
@@ -1255,6 +1405,31 @@ const columns = computed(() => [
 .sidebar-actions .el-button {
   flex: 1;
   font-size: 13px;
+}
+
+.sidebar-tree-controls {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: var(--el-fill-color-lighter);
+  border-bottom: 1px solid var(--el-border-color-light);
+}
+
+.active-only-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+
+.sidebar-tree-controls :deep(.el-button) {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  color: var(--el-text-color-secondary);
 }
 
 /* 选中操作条 */
@@ -1615,6 +1790,29 @@ const columns = computed(() => [
 
 .batch-operation-btn:hover {
   color: var(--el-color-primary);
+}
+
+.batch-operation-group-btn {
+  padding-inline: 8px;
+}
+
+.batch-operation-group-arrow {
+  margin-left: 4px;
+  font-size: 12px;
+}
+
+:global(.batch-operation-menu) {
+  min-width: 150px;
+}
+
+:global(.batch-operation-menu .is-danger) {
+  color: var(--el-color-danger);
+}
+
+:global(.batch-operation-menu .is-danger:hover),
+:global(.batch-operation-menu .is-danger:focus) {
+  color: var(--el-color-danger);
+  background-color: var(--el-color-danger-light-9);
 }
 
 .page-content {

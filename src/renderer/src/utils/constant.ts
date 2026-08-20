@@ -65,6 +65,20 @@ export const ResolutionModel = [
   '1440x3200x640'
 ] as const
 
+// 新建云真机时排除折叠屏等宽屏布局
+export const WIDE_SCREEN_RATIO_THRESHOLD = 0.75
+
+export const isWideScreenResolution = (layout: string): boolean => {
+  const [width, height] = String(layout || '')
+    .split('x')
+    .map(Number)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return false
+  }
+
+  return Math.min(width, height) / Math.max(width, height) >= WIDE_SCREEN_RATIO_THRESHOLD
+}
+
 export const MacvlanPortMap = {
   video: 9999,
   audio: 9998,

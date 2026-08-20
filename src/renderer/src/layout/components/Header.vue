@@ -4,7 +4,7 @@
     <div class="header-left">
       <div class="logo">
         <img :src="icon" alt="logo" class="logo-img" style="width: 32px; height: 32px" />
-        <span class="title">VMOS Edge</span>
+        <span class="title">VMOS Edge Fix</span>
       </div>
 
       <TabBar />
@@ -37,35 +37,6 @@
                   <component :is="item.icon" />
                 </el-icon>
                 <span>{{ item.label }}</span>
-              </div>
-            </el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-
-      <!-- 语言切换 -->
-      <el-dropdown @command="handleLanguageChange">
-        <span class="header-tool-item">
-          {{ currentLanguageLabel }}
-          <el-icon class="el-icon--right">
-            <ArrowDown />
-          </el-icon>
-        </span>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item
-              v-for="lang in languageMenuItems"
-              :key="lang.value"
-              :command="lang.value"
-            >
-              <div class="language-menu-item">
-                <div class="menu-item">
-                  <span class="language-menu-badge">{{ lang.badge }}</span>
-                  <span>{{ lang.label }}</span>
-                </div>
-                <el-icon v-if="lang.isCurrent" class="language-menu-check">
-                  <Check />
-                </el-icon>
               </div>
             </el-dropdown-item>
           </el-dropdown-menu>
@@ -135,11 +106,9 @@ import {
   Minus,
   CopyDocument,
   Close,
-  ArrowDown,
   QuestionFilled,
   Document,
-  Link,
-  Check
+  Link
 } from '@element-plus/icons-vue'
 import TabBar from './TabBar.vue'
 import { ipc, WINDOW_TOP } from '@renderer/core/ipc'
@@ -148,7 +117,6 @@ import bannerZhCN from '@renderer/assets/promotion/banner-zh-CN.png'
 import bannerZhTW from '@renderer/assets/promotion/banner-zh-TW.png'
 import bannerEnUS from '@renderer/assets/promotion/banner-en-US.png'
 import { useRouter } from 'vue-router'
-import { useLocale } from '@renderer/hooks/useLocale'
 import { useI18n } from 'vue-i18n'
 import { copyToClipboard } from '@renderer/utils'
 
@@ -170,7 +138,6 @@ const handleVersionDblClick = () => {
 
 const router = useRouter()
 
-const { changeLocale, currentLanguageLabel, languageList } = useLocale()
 const { t, locale } = useI18n()
 
 const promotionBannerMap: Record<string, string> = {
@@ -203,24 +170,6 @@ const helpMenuItems = computed(() => [
 ])
 
 const isTop = ref(false)
-
-const languageBadgeMap = {
-  'zh-CN': '简',
-  'zh-TW': '繁',
-  'en-US': 'EN'
-} as const
-
-const languageMenuItems = computed(() =>
-  languageList.map((lang) => ({
-    ...lang,
-    badge: languageBadgeMap[lang.value as keyof typeof languageBadgeMap] ?? 'A',
-    isCurrent: lang.value === locale.value
-  }))
-)
-
-const handleLanguageChange = (command: string) => {
-  changeLocale(command)
-}
 
 const handleHelpCommand = (command: string) => {
   const urlMap: Record<string, string> = {
@@ -392,29 +341,6 @@ const handleClose = () => {
   color: var(--el-text-color-secondary);
   font-size: 16px;
   flex-shrink: 0;
-}
-
-.language-menu-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.language-menu-badge {
-  min-width: 20px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  text-align: center;
-  flex-shrink: 0;
-}
-
-.language-menu-check {
-  color: var(--el-text-color-regular);
-  font-size: 16px;
-  opacity: 0.8;
 }
 
 .version {

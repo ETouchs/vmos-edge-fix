@@ -5,6 +5,10 @@ export default {
   appearance: '外观设置',
   themeMode: '主题模式',
   themeColor: '主题色',
+  defaultVisibleMenus: '菜单默认显示列表',
+  selectDefaultVisibleMenus: '请选择默认显示的菜单',
+  defaultVisibleMenusDesc:
+    '选中的菜单默认显示在顶部；未选中的菜单收进“更多”，窗口缩小时仍会自动收起。',
   light: '浅色',
   dark: '深色',
   system: '跟随系统',
@@ -26,6 +30,11 @@ export default {
   disableHardwareAccel: '禁用硬件加速（使用 CPU 渲染）',
   hardwareAccelDesc:
     '当设备仅有集成显卡或显卡驱动兼容性较差时，启用硬件加速可能导致画面异常或稳定性问题，禁用后将使用 CPU 进行渲染，稳定性更高，但性能可能有所下降。修改后需重启客户端生效。',
+  proxySettings: '代理设置',
+  proxyEngineVisible: '代理引擎显示',
+  defaultProxyEngine: '默认代理引擎',
+  proxyEngineStandard: '标准模式',
+  proxyEngineEnhanced: '增强模式',
   proxyCheck: '检测代理',
   checkStrategy: '检测策略',
   apiKey: 'API Key',

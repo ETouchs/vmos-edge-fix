@@ -6,6 +6,7 @@ describe('buildCreateProxySubmit', () => {
   const proxyList = [
     {
       id: 'proxy-1',
+      groupId: 'proxy_default',
       name: 'Proxy 1',
       protocol: 'http' as const,
       host: '1.1.1.1',

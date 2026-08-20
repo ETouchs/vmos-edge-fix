@@ -19,6 +19,7 @@ const electronUserDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vmos-edge-vi
 vi.mock('electron', () => ({
   app: {
     getPath: () => electronUserDataPath,
+    getLocale: () => 'zh-CN',
     getVersion: () => 'test-version',
     isPackaged: false
   },

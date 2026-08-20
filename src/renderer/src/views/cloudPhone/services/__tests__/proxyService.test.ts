@@ -12,6 +12,7 @@ describe('proxyService', () => {
   const proxyList = [
     {
       id: 'proxy-1',
+      groupId: 'proxy_default',
       name: 'Proxy 1',
       protocol: 'http' as const,
       host: '1.1.1.1',
@@ -107,6 +108,7 @@ describe('proxyService', () => {
     const ssProxyList = [
       {
         id: 'proxy-ss',
+        groupId: 'proxy_default',
         name: 'SS Proxy',
         protocol: 'ss' as const,
         host: '2.2.2.2',
@@ -142,6 +144,7 @@ describe('proxyService', () => {
       ...proxyList,
       {
         id: 'transfer-1',
+        groupId: 'proxy_default',
         name: 'Transfer 1',
         protocol: 'socks5' as const,
         host: '9.9.9.9',

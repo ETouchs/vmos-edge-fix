@@ -7,6 +7,7 @@
           :device-id="deviceId"
           :title="t('phone.fileUpload')"
           :url="uploadUrl"
+          :scan-media="true"
         />
       </el-tab-pane>
       <el-tab-pane :label="t('phone.downloadToLocal')" name="download">

@@ -107,6 +107,8 @@
       <ProxyFormFields
         :form="proxyForm"
         :proxy-list="proxyList"
+        :proxy-groups="proxyGroups"
+        :engine-visible="proxyEngineVisible"
         :test-result="testResult"
         :checking="checking"
         :check-strategy="checkStrategy"
@@ -190,28 +192,34 @@ import { ref, computed } from 'vue'
 import { Connection } from '@element-plus/icons-vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
-import { type Device, type Proxy } from '@shared/ipc/data.types'
+import { type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import { useRouter } from 'vue-router'
 import { ElForm, ElMessage, ElMessageBox } from 'element-plus'
-import { getErrorMessage, request, buildApiUrl, API_CONFIG } from '@shared/api'
+import { getErrorMessage } from '@shared/api'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import ProxyFormFields from '@renderer/components/proxy/ProxyFormFields.vue'
 import {
-  applyProxyToDevice,
   buildCustomProxyPayload,
   computeProxyHash,
   proxyIdentity,
   createDefaultProxyForm,
   createEmptyCurrentProxy,
   fetchCloudPhoneProxy,
+  fetchProxyEngineConfig,
+  fetchProxyGroups,
   fetchProxyCheckStrategy,
   fetchProxyList,
-  restartCloudPhone,
+  resolveProxyEngineType,
   runCustomProxyCheck,
-  saveCustomProxyWithToast,
+  saveCustomProxy,
   updateProxyCheckStrategy
 } from '../services/proxyService'
+import {
+  applyCustomProxyToDeviceRobust,
+  applyProxyToDeviceRobust,
+  requiresProxyCountry
+} from '../services/proxyRuntimeService'
 import {
   createDefaultCustomProxyForm,
   type CustomProxyFormModel
@@ -227,6 +235,9 @@ const proxyForm = ref(createDefaultProxyForm())
 // 当前代理信息
 const currentProxy = ref(createEmptyCurrentProxy())
 const proxyList = ref<Proxy[]>([])
+const proxyGroups = ref<Group[]>([])
+const proxyEngineVisible = ref(false)
+const defaultProxyEngineType = ref<0 | 1>(1)
 const formRef = ref<InstanceType<typeof ElForm>>()
 const checking = ref(false)
 const checkStrategy = ref<string>('default')
@@ -427,25 +438,31 @@ const handleSave = () => {
             parsed,
             proxyForm.value,
             customProxyInfo.value,
-            {},
+            {
+              ipSimulatorMode: 'custom-params',
+              extraDataKey: 'extraData',
+              isRestart: proxyForm.value.ipSimulatorDisabled
+            },
             t('proxy.parseConfigFailed'),
             proxyList.value
           )
 
-          await request.post(
-            buildApiUrl(
-              currentDevice.value!.host_ip || '',
-              `${API_CONFIG.PATHS.SET_PROXY}/${currentDevice.value!.db_id || ''}`
-            ),
-            params,
-            { timeout: 2 * 60 * 1000 }
-          )
+          let savedProxyId: string | undefined
+          try {
+            const saveResult = await saveCustomProxy(customProxyForm.value, parsed)
+            savedProxyId = (saveResult.data as Proxy | undefined)?.id
+            if (!saveResult.success) ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+          } catch {
+            ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+          }
 
-          saveCustomProxyWithToast(
-            customProxyForm.value,
-            parsed,
-            t('cloudPhone.proxySavedButFailed')
-          )
+          await applyCustomProxyToDeviceRobust({
+            device: currentDevice.value as Device,
+            params,
+            restartRequired: proxyForm.value.ipSimulatorDisabled,
+            restartFailedMessage: t('cloudPhone.restartFailed'),
+            proxyId: savedProxyId
+          })
 
           ElMessage.success(t('common.operationSuccess'))
           visible.value = false
@@ -459,7 +476,13 @@ const handleSave = () => {
 
       try {
         loading.value = true
-        const result = await applyProxyToDevice({
+        const selectedProxy = proxyList.value.find((item) => item.id === proxyForm.value.id)
+        if (requiresProxyCountry(selectedProxy, proxyForm.value.ipSimulatorDisabled)) {
+          ElMessage.warning(t('cloudPhone.proxyCountryRequired'))
+          return
+        }
+
+        const result = await applyProxyToDeviceRobust({
           device: currentDevice.value as Device,
           form: proxyForm.value,
           proxyList: proxyList.value,
@@ -467,28 +490,11 @@ const handleSave = () => {
           successMessage: t('common.operationSuccess'),
           restartMessage: t('common.operationSuccess'),
           restartFailedMessage: t('cloudPhone.restartFailed'),
-          autoRestartOnCountryChange: false
+          autoRestartOnCountryChange: true
         })
 
-        if (result.countryChanged) {
-          ElMessageBox.confirm(t('cloudPhone.countryChangedRestartConfirm'), t('common.tips'), {
-            confirmButtonText: t('common.confirm'),
-            cancelButtonText: t('common.cancel'),
-            type: 'success'
-          }).then(async () => {
-            try {
-              await restartCloudPhone(currentDevice.value as Device, t('cloudPhone.restartFailed'))
-              ElMessage.success(t('common.operationSuccess'))
-            } catch (error) {
-              ElMessage.error(getErrorMessage(error) || t('cloudPhone.restartFailed'))
-            } finally {
-              visible.value = false
-            }
-          })
-        } else {
-          ElMessage.success(result.message)
-          visible.value = false
-        }
+        ElMessage.success(result.message)
+        visible.value = false
       } catch (error: any) {
         ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
       } finally {
@@ -506,8 +512,21 @@ const getCloudPhoneProxy = async () => {
 }
 const getProxy = async () => {
   try {
-    proxyList.value = await fetchProxyList()
-    getCloudPhoneProxy()
+    const [proxies, groups, engineConfig] = await Promise.all([
+      fetchProxyList(),
+      fetchProxyGroups(),
+      fetchProxyEngineConfig()
+    ])
+    proxyList.value = proxies
+    proxyGroups.value = groups
+    proxyEngineVisible.value = engineConfig.visible
+    defaultProxyEngineType.value = engineConfig.defaultType
+    proxyForm.value.engineType = resolveProxyEngineType(
+      engineConfig.visible,
+      proxyForm.value.engineType,
+      engineConfig.defaultType
+    )
+    await getCloudPhoneProxy()
   } catch (error) {
     ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
   }

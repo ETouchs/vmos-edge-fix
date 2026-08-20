@@ -15,6 +15,7 @@ export default {
   host: '主机',
   image: '镜像',
   proxy: '代理',
+  customScenes: '场景',
   phone: '手机',
   automation: '自动化',
   aiAgent: 'AI Agent',

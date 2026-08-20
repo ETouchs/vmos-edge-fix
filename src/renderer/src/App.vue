@@ -1,7 +1,6 @@
 <template>
   <el-config-provider :locale="currentElLocale">
     <router-view />
-    <DesktopUpdateChecker />
     <CbsUpdateChecker />
   </el-config-provider>
 </template>
@@ -12,13 +11,10 @@ import { ElConfigProvider } from 'element-plus'
 import { useLocale } from './hooks/useLocale'
 import { useTheme } from './hooks/useTheme'
 import { ipc, MEDIAMTX_LOG } from '@renderer/core/ipc'
-import DesktopUpdateChecker from './components/DesktopUpdateChecker.vue'
 import CbsUpdateChecker from './components/CbsUpdateChecker.vue'
 
 const { currentElLocale, setupStorageListener } = useLocale()
 const { initTheme, setupThemeListener } = useTheme()
-
-
 onMounted(() => {
   initTheme()
   const cleanupLocale = setupStorageListener()

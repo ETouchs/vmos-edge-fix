@@ -1,3 +1,5 @@
+import { formatHostForUrl } from './address'
+
 /**
  * 设备控制 API 配置
  *
@@ -92,6 +94,8 @@ export const API_CONTROL_CONFIG = {
     FILE_LIST: '/file/list',
     /** 导出文件 */
     FILE_EXPORT: '/file/export',
+    /** 扫描媒体文件 */
+    MEDIA_SCAN: '/file/media_scan',
 
     /** 获取api版本 */
     GET_API_VERSION: '/base/version_info',
@@ -157,5 +161,5 @@ export function buildDeviceApiUrl(
 
   // 构建完整的 API URL
   // 格式: http://{ip}:{port}/android_api/v2/{deviceId}/{path}
-  return `http://${ip}:${port}/android_api/v2/${deviceId}/${cleanPath}`
+  return `http://${formatHostForUrl(ip)}:${port}/android_api/v2/${deviceId}/${cleanPath}`
 }

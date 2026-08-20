@@ -23,11 +23,11 @@ import {
 /** 获取当前窗口信息 */
 function getWindowInfo(): WindowId {
   // 1. 同时解析 search (?xxx) 和 hash (#/xxx?yyy) 中的参数
-  // @ts-ignore
+  // @ts-ignore -- preload 环境由 Electron 注入浏览器 location
   const searchParams = new URLSearchParams(location.search)
-  // @ts-ignore
+  // @ts-ignore -- preload 环境由 Electron 注入浏览器 location
   const hashPart = location.hash?.split('?')?.[1]
-  // @ts-ignore
+  // @ts-ignore -- preload 环境由 Electron 注入浏览器 location
   const hashParams = new URLSearchParams(hashPart || '')
 
   // 2. 优先级从高到低：winType > deviceId
@@ -35,10 +35,11 @@ function getWindowInfo(): WindowId {
   const deviceId = searchParams.get('deviceId') || hashParams.get('deviceId')
 
   if (winType === 'main') return { type: 'main' }
+  if (winType === 'scene') return { type: 'scene' }
   if (deviceId) return { type: 'cloud', deviceId }
 
   // 3. 严格判定：如果既没有 main 标识也没有 deviceId，且路径包含 /phone，判定为云机
-  // @ts-ignore
+  // @ts-ignore -- preload 环境由 Electron 注入浏览器 location
   if (location.hash?.includes('/phone')) {
     return { type: 'cloud', deviceId: 'unknown' }
   }

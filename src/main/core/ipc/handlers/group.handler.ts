@@ -54,7 +54,7 @@ export function registerGroupHandlers() {
   })
 
   // 添加分组
-  handle<{ name: string; type?: 'host' | 'device' }, Group>(
+  handle<{ name: string; type?: 'host' | 'device' | 'proxy' }, Group>(
     DATA_EVENTS.ADD_GROUP,
     async ({ name, type }) => {
       const startTime = Date.now()

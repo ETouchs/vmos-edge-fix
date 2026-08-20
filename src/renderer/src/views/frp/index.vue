@@ -18,6 +18,7 @@ import { hasFrpConfiguration } from './frpViewModel'
 import { ipc } from '@renderer/core/ipc'
 import { FRP_EVENTS } from '@shared/ipc/frp.types'
 import type { FrpConfig, DevicePortType } from '@shared/ipc/frp.types'
+import { formatHostForUrl } from '@shared/api/address'
 
 defineOptions({ name: 'FrpPage' })
 
@@ -88,10 +89,14 @@ const publicHost = computed(() => config.value?.public_host || config.value?.ser
 const dashboardPort = computed(
   () => config.value?.public_frps_dashboard_port || config.value?.frps_dashboard_port || 7500
 )
-const dashboardUrl = computed(() => `http://${publicHost.value}:${dashboardPort.value}`)
+const dashboardUrl = computed(
+  () => `http://${formatHostForUrl(publicHost.value)}:${dashboardPort.value}`
+)
 const frpcAdminPort = computed(() => config.value?.frpc_admin_port || 7400)
 const localIp = computed(() => status.value?.localIp || '127.0.0.1')
-const frpcDashboardUrl = computed(() => `http://${localIp.value}:${frpcAdminPort.value}`)
+const frpcDashboardUrl = computed(
+  () => `http://${formatHostForUrl(localIp.value)}:${frpcAdminPort.value}`
+)
 
 const serverDashboardUser = computed(() => config.value?.frps_dashboard_user || 'admin')
 const serverDashboardPassword = computed(() => config.value?.frps_dashboard_password || '')

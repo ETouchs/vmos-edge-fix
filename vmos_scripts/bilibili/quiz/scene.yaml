@@ -1,0 +1,36 @@
+schema_version: 1
+id: bilibili.quiz
+name: B站转正答题
+description: 自动完成 B 站转正答题流程
+version: 1.8.7
+sdk_version: 1.0.0
+config_version: 4
+
+python: ">=3.10"
+entry: bilibili/quiz/main.py
+config_template: bilibili/quiz/config.template.yaml
+config_form: bilibili/quiz/config.form.yaml
+request_timeout_default: 30
+
+resources:
+  - id: question_bank
+    name: 题库
+    description: 已确认答案、错误答案和题目 OCR 原文
+    extensions:
+      - sqlite3
+      - db
+    actions:
+      - view
+      - import
+      - export
+
+include:
+  - bilibili/__init__.py
+  - bilibili/helper
+  - bilibili/quiz/__init__.py
+  - bilibili/quiz/main.py
+  - bilibili/quiz/resource_hook.py
+  - bilibili/quiz/validate_hook.py
+  - bilibili/quiz/helper
+  - common_helper
+  - vmos_helper

@@ -15,6 +15,7 @@ export default {
   host: '主機',
   image: '映像',
   proxy: '代理',
+  customScenes: '場景',
   phone: '手機',
   automation: '自動化',
   aiAgent: 'AI Agent',

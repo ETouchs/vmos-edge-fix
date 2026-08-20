@@ -1,6 +1,7 @@
 import { BaseManager } from './BaseManager'
 import { logger } from '../../logger'
 import { ProxyDao } from '../../dao/ProxyDao'
+import { GroupDao } from '../../dao/GroupDao'
 import { Proxy } from '@shared/ipc/data.types'
 import { v4 as uuidv4 } from 'uuid'
 import { configManager } from '../managers'
@@ -13,10 +14,12 @@ import { getProxyCheckWorkerManager } from '../../workers/ProxyCheckWorkerManage
  */
 export class ProxyManager extends BaseManager {
   private proxyDao: ProxyDao
+  private groupDao: GroupDao
 
   constructor() {
     super()
     this.proxyDao = new ProxyDao(this.dbInstance)
+    this.groupDao = new GroupDao(this.dbInstance)
   }
 
   /**
@@ -44,7 +47,7 @@ export class ProxyManager extends BaseManager {
   /**
    * 查询代理
    */
-  public queryProxies(options?: { name?: string; host?: string }): Proxy[] {
+  public queryProxies(options?: { name?: string; host?: string; groupId?: string }): Proxy[] {
     const startTime = Date.now()
     logger.debug('[ProxyManager] queryProxies called', options)
     try {
@@ -88,9 +91,15 @@ export class ProxyManager extends BaseManager {
    */
   public async addProxy(
     proxy: Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>
-  ): Promise<void> {
+  ): Promise<Proxy> {
     const startTime = Date.now()
-    logger.info(`[ProxyManager] addProxy called:`, proxy)
+    logger.info('[ProxyManager] addProxy called', {
+      name: proxy.name,
+      protocol: proxy.protocol,
+      host: proxy.host,
+      port: proxy.port,
+      groupId: proxy.groupId
+    })
     try {
       if (!proxy.name || !proxy.protocol || !proxy.host || !proxy.port) {
         logger.warn(
@@ -98,6 +107,7 @@ export class ProxyManager extends BaseManager {
         )
         throw new Error('Incomplete proxy data: name, protocol, host, port are required fields')
       }
+      const groupId = this.resolveProxyGroupId(proxy.groupId)
       let lastCheckStatus: 'success' | 'failed' | '' = ''
       let result: { success: boolean; data?: any; error?: string } | undefined
       if (['http', 'https', 'socks5', 'vmess', 'vless', 'ss', 'ssr'].includes(proxy.protocol)) {
@@ -113,6 +123,7 @@ export class ProxyManager extends BaseManager {
         createTime: Date.now(),
         lastCheckStatus: lastCheckStatus,
         ...proxy,
+        groupId,
         ip: result?.data?.ip || '',
         country: result?.data?.country || '',
         city: result?.data?.city || '',
@@ -122,11 +133,18 @@ export class ProxyManager extends BaseManager {
       this.proxyDao.addProxy(newProxy)
       const duration = Date.now() - startTime
       logger.info(`[ProxyManager] addProxy success: id=${newProxy.id}, duration=${duration}ms`)
+      return newProxy as Proxy
     } catch (error) {
       logger.error('[ProxyManager] addProxy failed:', {
         error,
         stack: error instanceof Error ? error.stack : undefined,
-        proxy: proxy
+        proxy: {
+          name: proxy.name,
+          protocol: proxy.protocol,
+          host: proxy.host,
+          port: proxy.port,
+          groupId: proxy.groupId
+        }
       })
       throw error
     }
@@ -164,11 +182,12 @@ export class ProxyManager extends BaseManager {
               ...proxy,
               id: uuidv4(),
               createTime: Date.now(),
+              groupId: this.resolveProxyGroupId(proxy.groupId),
               lastCheckStatus: '', // 批量导入不检测
               // 保留 proxy 中已有的出口信息，仅在缺失时补空字符串
               ip: proxy.ip ?? '',
               country: proxy.country ?? '',
-              city: (proxy as any).city ?? '',
+              city: proxy.city ?? '',
               timezone: proxy.timezone ?? '',
               loc: proxy.loc ?? ''
             }
@@ -213,6 +232,10 @@ export class ProxyManager extends BaseManager {
 
       let lastCheckStatus: 'success' | 'failed' | '' = ''
       let result: { success: boolean; data?: any; error?: string } | undefined
+      const normalizedUpdates =
+        updates.groupId !== undefined
+          ? { ...updates, groupId: this.resolveProxyGroupId(updates.groupId) }
+          : updates
 
       if (
         ['http', 'https', 'socks5', 'vmess', 'vless', 'ss', 'ssr'].includes(
@@ -238,9 +261,9 @@ export class ProxyManager extends BaseManager {
       const updated = this.proxyDao.updateProxy(
         id,
         !isCheck
-          ? { ...updates }
+          ? normalizedUpdates
           : {
-              ...updates,
+              ...normalizedUpdates,
               lastCheckStatus: lastCheckStatus,
               ip: result?.data?.ip || '',
               country: result?.data?.country || '',
@@ -293,6 +316,38 @@ export class ProxyManager extends BaseManager {
       })
       throw error
     }
+  }
+
+  /** 将指定代理批量移动到有效的代理分组。 */
+  public batchMoveProxies(proxyIds: string[], groupId: string): { moved: number } {
+    const ids = [...new Set((proxyIds || []).filter(Boolean))]
+    if (!ids.length) throw new Error('请选择要移动的代理')
+
+    const targetGroupId = this.resolveProxyGroupId(groupId)
+    const moved = this.dbInstance.transaction(() => {
+      for (const id of ids) {
+        if (!this.proxyDao.getProxyById(id)) throw new Error(`Proxy not found: id=${id}`)
+      }
+      return this.proxyDao.moveProxies(ids, targetGroupId)
+    })
+    logger.info('[ProxyManager] batchMoveProxies success', {
+      requested: ids.length,
+      moved,
+      targetGroupId
+    })
+    return { moved }
+  }
+
+  /** 删除代理分组前将其中全部代理迁移到目标分组。 */
+  public moveAllProxiesToGroup(fromGroupId: string, toGroupId: string): number {
+    return this.proxyDao.moveAllToGroup(fromGroupId, this.resolveProxyGroupId(toGroupId))
+  }
+
+  private resolveProxyGroupId(groupId?: string): string {
+    const resolved = groupId || 'proxy_default'
+    const group = this.groupDao.getById(resolved)
+    if (!group || group.type !== 'proxy') throw new Error('代理分组不存在')
+    return resolved
   }
 
   /**

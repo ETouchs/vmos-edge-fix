@@ -24,6 +24,7 @@ import { registerFlowEngineHandlers } from './flowEngine.handler'
 import { registerFlowProxyHandlers } from './flowProxy.handler'
 import { registerBatchTaskHandlers } from './batchTask.handler'
 import { registerFrpHandlers } from './frp.handler'
+import { registerCustomSceneHandlers } from './customScene.handler'
 
 /**
  * 注册所有 IPC 事件处理器
@@ -52,5 +53,6 @@ export function registerAllHandlers(): void {
   registerFlowProxyHandlers()
   registerBatchTaskHandlers()
   registerFrpHandlers()
+  registerCustomSceneHandlers()
   logger.info('[IPC Handlers] ✅ 所有处理器注册完成')
 }

@@ -12,14 +12,18 @@ export interface RequestTaskOptions {
   data?: any // For POST/PUT body
   params?: any // For GET/DELETE query params
   headers?: Record<string, string>
-  /** 自定义执行器，适用于一个任务包含多步异步逻辑的场景 */
-  executor?: (task: RequestTask) => Promise<any>
   /** 唯一标识，可选，用于防止重复添加等 */
   key?: string
   /** 附加数据，用于回调透传 */
   meta?: any
   /** 超时时间（毫秒） */
   timeout?: number
+  /** 自定义执行器；用于一个队列任务内包含参数构造或多步业务调用 */
+  executor?: (task: RequestTask) => Promise<any>
+  /** 业务层阶段，用于展示多步骤任务的当前进度 */
+  phase?: string
+  /** 业务层阶段的补充说明 */
+  phaseMessage?: string
 }
 
 export type RequestStatus = 'waiting' | 'processing' | 'success' | 'error' | 'cancelled'

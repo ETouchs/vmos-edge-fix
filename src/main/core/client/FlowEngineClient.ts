@@ -11,12 +11,13 @@ import type {
   FlowTaskShape
 } from '@shared/ipc/flowEngine.api.types'
 import { FLOW_ENGINE_HTTP_TIMEOUT_MS } from '@shared/constant/flowEngine'
+import { formatHostForUrl } from '@shared/api/address'
 
 export class FlowEngineClient {
   private readonly baseUrl: string
 
   constructor(hostIp: string, port: number) {
-    this.baseUrl = `http://${hostIp}:${port}`
+    this.baseUrl = `http://${formatHostForUrl(hostIp)}:${port}`
   }
 
   async execute(request: FlowExecuteRequest): Promise<FlowExecuteResponse> {

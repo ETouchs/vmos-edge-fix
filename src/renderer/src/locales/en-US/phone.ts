@@ -93,6 +93,11 @@ export default {
   windowTitleMaster: 'VMOS Edge - {name} (Master)',
   fileList: 'File List',
   maxConcurrentUpload: 'Max {count} files can be uploaded simultaneously',
+  scanningMediaLibrary: 'Scanning media library {completed}/{total}',
+  mediaScanFailedCount: 'Scan failed {count}',
+  uploadSuccessMediaScanFailed: 'Upload succeeded, but media scan failed',
+  mediaScanCapabilityCheckFailed:
+    'Media scan capability check failed. Upload was not started: {reason}',
   online: 'Online',
   appName: 'VMOS Edge',
   // Multimedia streaming related

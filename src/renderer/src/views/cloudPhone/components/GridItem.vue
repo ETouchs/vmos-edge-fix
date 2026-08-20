@@ -79,7 +79,7 @@ import { Device, DeviceState } from '@shared/ipc/data.types'
 import { MacvlanPortMap } from '@renderer/utils/constant'
 import { getDeviceStateText } from '@renderer/utils/i18n-maps'
 import { API_CONFIG, buildApiUrl } from '@shared/api/config'
-import { request, isCancel } from '@shared/api'
+import { formatHostPort, request, isCancel } from '@shared/api'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -113,9 +113,9 @@ const emit = defineEmits<{
 const ipLink = computed(() => {
   return props.device.network_mode === 'macvlan'
     ? props.device.state === DeviceState.StateRunning
-      ? `${props.device.ip}:${MacvlanPortMap.adb}`
+      ? formatHostPort(props.device.ip || '', MacvlanPortMap.adb)
       : '-'
-    : `${props.device.host_ip}:${props.device.adb}`
+    : formatHostPort(props.device.host_ip || '', props.device.adb || '')
 })
 const isOffline = computed(() => props.device.state === DeviceState.StateOffline)
 

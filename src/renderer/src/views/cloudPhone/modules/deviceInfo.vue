@@ -58,13 +58,7 @@
 
         <el-form-item :label="t('cloudPhone.cloudAdb') + '：'">
           <div class="value-row">
-            <CopyText
-              :text="
-                device.network_mode === 'macvlan'
-                  ? device.ip + ':' + MacvlanPortMap.adb
-                  : device.host_ip + ':' + device.adb
-              "
-            ></CopyText>
+            <CopyText :text="getDeviceAdbAddress(device)"></CopyText>
           </div>
         </el-form-item>
 
@@ -192,7 +186,7 @@ import {
   Search
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { request, getErrorMessage } from '@shared/api'
+import { formatHostPort, request, getErrorMessage } from '@shared/api'
 import { API_CONFIG, buildApiUrl } from '@shared/api/config'
 import { API_CONTROL_CONFIG, buildDeviceApiUrl } from '@shared/api/controlConfig'
 import { MacvlanPortMap, DeviceType } from '@renderer/utils/constant'
@@ -213,6 +207,12 @@ const visible = ref(false)
 const device = ref<Device>()
 const isEditingIp = ref(false)
 const editIpValue = ref('')
+
+const getDeviceAdbAddress = (value: Device): string => {
+  const host = value.network_mode === 'macvlan' ? value.ip : value.host_ip
+  const port = value.network_mode === 'macvlan' ? MacvlanPortMap.adb : value.adb
+  return host && port ? formatHostPort(host, port) : ''
+}
 const loading = ref(false)
 const isReal = ref(false)
 

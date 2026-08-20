@@ -10,13 +10,17 @@ import { CONFIG_KEYS } from '@shared/constant'
 import { DeviceStateCache } from './DeviceStateCache'
 import path from 'path'
 import fs from 'fs'
+import { ProxyUsageManager } from './ProxyUsageManager'
 
 export class DeviceManager extends BaseManager {
   private configManager: ConfigManager
   private deviceDao: DeviceDao
   private stateCache = new DeviceStateCache()
 
-  constructor(config: ConfigManager) {
+  constructor(
+    config: ConfigManager,
+    private readonly proxyUsageManager?: ProxyUsageManager
+  ) {
     super()
     this.configManager = config
     this.deviceDao = new DeviceDao(this.dbInstance)
@@ -66,11 +70,28 @@ export class DeviceManager extends BaseManager {
       .filter((d) => d?.db_id)
       .map((d) => ({ ...d, id: d.id || d.db_id }) as Device)
     if (!normalized.length) return []
+    this.markProxyBindingsDeleted(normalized)
     this.dbInstance.transaction(() => {
       for (const d of normalized) this.deviceDao.delete(d.id)
     })
     for (const d of normalized) this.stateCache.remove(hostIp, d.id)
     return normalized
+  }
+
+  /**
+   * 将即将删除的云机对应代理绑定标记为 deleted。
+   * 绑定审计失败不能阻断官方设备删除链路，但必须记录完整异常。
+   */
+  private markProxyBindingsDeleted(devices: Device[]): void {
+    if (!devices.length || !this.proxyUsageManager) return
+    try {
+      this.proxyUsageManager.markDevicesDeleted(devices)
+    } catch (error) {
+      logger.error('[DeviceManager] 标记代理绑定删除状态失败', {
+        error,
+        deviceIds: devices.map((device) => device.db_id || device.id)
+      })
+    }
   }
 
   private applyPartialUpdate(hostIp: string, deviceId: string, fields: Partial<Device>): void {
@@ -337,6 +358,7 @@ export class DeviceManager extends BaseManager {
         addedDevices.length > 0 || updatedDevices.length > 0 || deletedDevices.length > 0
 
       if (hasChanges) {
+        this.markProxyBindingsDeleted(deletedDevices)
         this.dbInstance.transaction(() => {
           for (const d of addedDevices) this.deviceDao.insert(d)
           for (const d of updatedDevices) this.deviceDao.update(d.id, d)
@@ -459,6 +481,7 @@ export class DeviceManager extends BaseManager {
       })
 
       if (deletedDevices.length > 0) {
+        this.markProxyBindingsDeleted(deletedDevices)
         if (ip) this.stateCache.clearHost(ip)
         const duration = Date.now() - startTime
         logger.info(
@@ -527,6 +550,7 @@ export class DeviceManager extends BaseManager {
       })
 
       if (offlineDevices.length > 0) {
+        this.markProxyBindingsDeleted(offlineDevices)
         for (const d of offlineDevices) {
           this.stateCache.remove(d.host_ip || '', d.id)
         }

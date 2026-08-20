@@ -11,6 +11,7 @@ export interface CreateCloudBasicSectionExpose {
   getSelectedImage: () => (Image & { isUploaded: boolean }) | undefined
   refreshImageOptions: () => Promise<void>
   getSelectedModel: () => AdiWithUpload | null
+  getAvailableModels: () => AdiWithUpload[]
   reloadMachineSettings: () => Promise<void>
 }
 
@@ -62,6 +63,8 @@ const getSelectedImage = () => imageSelectRef.value?.getSelectedImage()
 
 const getSelectedModel = () => machineSelectorRef.value?.getSelectedModel() ?? null
 
+const getAvailableModels = () => machineSelectorRef.value?.getAvailableModels() ?? []
+
 const reloadMachineSettings = async () => {
   await nextTick()
   if (!currentAndroidVersion.value) {
@@ -74,6 +77,7 @@ defineExpose<CreateCloudBasicSectionExpose>({
   getSelectedImage,
   refreshImageOptions,
   getSelectedModel,
+  getAvailableModels,
   reloadMachineSettings
 })
 </script>
@@ -117,6 +121,7 @@ defineExpose<CreateCloudBasicSectionExpose>({
       <MachineSettingsSelector
         ref="machineSelectorRef"
         v-model:machine-mode="form.machine_mode"
+        v-model:support-wide-screen="form.supportWideScreen"
         v-model:brand="form.brand"
         v-model:adi-id="form.adiID"
         v-model:adi-name="form.adi_name"
@@ -124,6 +129,7 @@ defineExpose<CreateCloudBasicSectionExpose>({
         :host-ip="hostIp"
         :android-version="currentAndroidVersion"
         host-adi-failure-policy="throw"
+        :exclude-wide-screen="!form.supportWideScreen"
         brand-prop="brand"
         adi-prop="adiID"
         @model-change="handleMachineModelChange"

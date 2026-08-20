@@ -103,7 +103,7 @@ import { IMAGES_EVENTS } from '@shared/ipc/images.types'
 import { buildApiUrl, API_CONFIG } from '@shared/api/config'
 import { request } from '@shared/api/request'
 import { Adi, ADI_EVENTS } from '@shared/ipc/adi.types'
-import { ResolutionModel } from '@renderer/utils/constant'
+import { isWideScreenResolution, ResolutionModel } from '@renderer/utils/constant'
 import { getErrorMessage } from '@shared/api'
 import { useRouter } from 'vue-router'
 import { countries } from '../data/countries'
@@ -138,6 +138,7 @@ import CreateCloudBasicSection, {
 import CreateCloudNetworkSection from './createCloudSections/CreateCloudNetworkSection.vue'
 import CreateCloudAdvancedSection from './createCloudSections/CreateCloudAdvancedSection.vue'
 import CreateCloudSubmitSection from './createCloudSections/CreateCloudSubmitSection.vue'
+import { addIpv4Offset, buildShuffledCycle } from '../utils/randomModelAllocation'
 
 const { t } = useI18n()
 const { isZhCN } = useLocale()
@@ -222,6 +223,7 @@ const defaultData = () => {
     adi_pass: '',
     brand: '',
     machine_mode: 'random',
+    supportWideScreen: false,
     // GMS和网络配置
     enableGms: false,
     enableGmsAutoUpdate: false,
@@ -600,6 +602,7 @@ const init = (row: Host) => {
       enableGmsAutoUpdate: lastCreateCloudForm.bool_gms_upgrade_enable,
       bool_macvlan: lastCreateCloudForm.bool_macvlan,
       bool_ping_disabled: lastCreateCloudForm.bool_ping_disabled ?? false,
+      supportWideScreen: lastCreateCloudForm.supportWideScreen ?? false,
       bool_start: lastCreateCloudForm.bool_start,
       count: lastCreateCloudForm.count,
       dns: lastCreateCloudForm.dns?.[0] ?? createCloudForm.dns,
@@ -648,6 +651,38 @@ const getPreviewName = (index: number) => {
   return `${createCloudForm.user_name}_${index}`
 }
 
+const getResolutionPayload = (targetAdi: AdiWithUpload | null) => {
+  let resolutionStr = createCloudForm.resolutionStr
+  let customResolution = createCloudForm.customResolution
+  let resolutionValue = resolutionStr
+
+  if (resolutionStr === 'custom') {
+    if (!customResolution) {
+      throw new Error(t('cloudPhone.enterCustomResolution'))
+    }
+    resolutionValue = customResolution
+  }
+
+  // 随机批量分配时，不能把宽屏模板的分辨率强行套到普通模板上。
+  if (
+    createCloudForm.device_type === 'real' &&
+    isWideScreenResolution(resolutionValue) &&
+    targetAdi?.layout &&
+    !isWideScreenResolution(targetAdi.layout)
+  ) {
+    resolutionValue = targetAdi.layout
+    resolutionStr = targetAdi.layout
+    customResolution = ''
+  }
+
+  const [width, height, dpi] = (resolutionValue || '').split('x').map((value) => Number(value))
+  if (![width, height, dpi].every(Number.isFinite)) {
+    throw new Error(t('cloudPhone.resolutionFormatError'))
+  }
+
+  return { resolutionStr, customResolution, width, height, dpi }
+}
+
 const handleSubmit = async () => {
   if (!formRef.value) return
   // 1️⃣ 表单校验（标准写法）
@@ -670,44 +705,49 @@ const handleSubmit = async () => {
 
     createLoading()
     // 2️⃣ 校验 ADI / Image 是否已上传
-    const uploads: {
-      adi?: AdiWithUpload
-      image?: Image
-    } = {}
     const adi = basicSectionRef.value?.getSelectedModel() ?? null
+    const isRandomBatch =
+      createCloudForm.device_type === 'real' &&
+      createCloudForm.machine_mode === 'random' &&
+      createCloudForm.count > 1
+    const assignedAdis = isRandomBatch
+      ? buildShuffledCycle(basicSectionRef.value?.getAvailableModels() ?? [], createCloudForm.count)
+      : adi
+        ? [adi]
+        : []
 
-    if (createCloudForm.device_type === 'real' && !adi) {
+    if (createCloudForm.device_type === 'real' && assignedAdis.length === 0) {
       if (createCloudForm.machine_mode === 'random') {
         throw new Error(t('cloudPhone.noAvailableModelTemplates'))
       }
       throw new Error(t('cloudPhone.selectModel'))
     }
 
-    if (adi && !adi.isUploaded) {
-      uploads.adi = adi
-    }
-
     const image = basicSectionRef.value?.getSelectedImage()
+    const adisToUpload = Array.from(
+      new Map(
+        assignedAdis
+          .filter((item) => !item.isUploaded)
+          .map((item) => [`${item.name}\u0000${item.pwd}`, item])
+      ).values()
+    )
 
-    if (image && !image.isUploaded) {
-      uploads.image = image
-    }
-    // 上传 adi
-    if (uploads.adi) {
+    // 随机批量创建可能用到多个模板，同一模板只上传一次。
+    for (const targetAdi of adisToUpload) {
       loadingInstance?.setText(t('cloudPhone.uploadingModelTemplateToHost'))
       const res = await ipc.invoke<Adi>(ADI_EVENTS.UPLOAD_ADI_TO_HOST, {
-        adi: toRaw(uploads.adi),
+        adi: toRaw(targetAdi),
         host: toRaw(host.value)
       })
       if (!res.success) {
         throw new Error(res.error || t('cloudPhone.uploadModelTemplateFailed'))
       }
     }
-    //
-    if (uploads.image) {
+
+    if (image && !image.isUploaded) {
       loadingInstance?.setText(t('cloudPhone.uploadingImageToHost'))
       const res = await ipc.invoke<Image>(IMAGES_EVENTS.UPLOAD_IMAGE_TO_HOST, {
-        image: toRaw(uploads.image),
+        image: toRaw(image),
         host: toRaw(host.value)
       })
       if (!res.success) {
@@ -716,22 +756,7 @@ const handleSubmit = async () => {
     }
 
     // 4️⃣ 解析分辨率（支持固定分辨率、ADI分辨率和自定义分辨率）
-    let resolutionStr = createCloudForm.resolutionStr
-
-    // 如果选择自定义，使用自定义分辨率输入
-    if (resolutionStr === 'custom') {
-      if (!createCloudForm.customResolution) {
-        throw new Error(t('cloudPhone.enterCustomResolution'))
-      }
-      resolutionStr = createCloudForm.customResolution
-    }
-
-    // 解析分辨率格式：宽度x高度xDPI
-    const [width, height, dpi] = (resolutionStr || '').split('x').map((v) => Number(v))
-
-    if (![width, height, dpi].every(Number.isFinite)) {
-      throw new Error(t('cloudPhone.resolutionFormatError'))
-    }
+    const resolutionPayload = getResolutionPayload(assignedAdis[0] ?? null)
 
     loadingInstance?.setText(t('cloudPhone.creating'))
 
@@ -766,17 +791,17 @@ const handleSubmit = async () => {
       country: createCloudForm.country,
       bool_language_country_timezone: createCloudForm.bool_language_country_timezone,
       bool_custom_cert: createCloudForm.bool_custom_cert,
-      resolutionStr: createCloudForm.resolutionStr,
-      customResolution: createCloudForm.customResolution,
+      resolutionStr: resolutionPayload.resolutionStr,
+      customResolution: resolutionPayload.customResolution,
       dnsType: createCloudForm.dnsType,
       fps: createCloudForm.fps,
       bool_custom_properties: createCloudForm.bool_custom_properties,
       userProp: createCloudForm.userProp ? JSON.stringify(createCloudForm.userProp) : '',
       // 分辨率配置
       resolution: {
-        width,
-        height,
-        dpi,
+        width: resolutionPayload.width,
+        height: resolutionPayload.height,
+        dpi: resolutionPayload.dpi,
         fps: createCloudForm.fps
       }
     }
@@ -837,13 +862,38 @@ const handleSubmit = async () => {
       }
     })
 
-    await request.post(
-      buildApiUrl(host.value?.ip || '', API_CONFIG.PATHS.CREATE_CLOUD_PHONE),
-      submitData,
-      {
-        timeout: 60 * 1000
+    const createUrl = buildApiUrl(host.value?.ip || '', API_CONFIG.PATHS.CREATE_CLOUD_PHONE)
+    if (isRandomBatch) {
+      for (const [index, targetAdi] of assignedAdis.entries()) {
+        const itemResolution = getResolutionPayload(targetAdi)
+        await request.post(
+          createUrl,
+          {
+            ...submitData,
+            count: 1,
+            user_name: getPreviewName(index + 1),
+            adiName: targetAdi.name,
+            adiPass: targetAdi.pwd,
+            resolutionStr: itemResolution.resolutionStr,
+            customResolution: itemResolution.customResolution,
+            resolution: {
+              width: itemResolution.width,
+              height: itemResolution.height,
+              dpi: itemResolution.dpi,
+              fps: createCloudForm.fps
+            },
+            macvlan_start_ip: createCloudForm.bool_macvlan
+              ? addIpv4Offset(createCloudForm.macvlan_start_ip, index)
+              : submitData.macvlan_start_ip
+          },
+          { timeout: 60 * 1000 }
+        )
       }
-    )
+    } else {
+      await request.post(createUrl, submitData, {
+        timeout: 60 * 1000
+      })
+    }
 
     const persistedCreateForm = {
       ...submitData
@@ -852,6 +902,8 @@ const handleSubmit = async () => {
     if (hideLocaleSection.value) {
       Object.assign(persistedCreateForm, createDefaultLocaleFields())
     }
+
+    persistedCreateForm.supportWideScreen = createCloudForm.supportWideScreen
 
     delete persistedCreateForm.proxy
 

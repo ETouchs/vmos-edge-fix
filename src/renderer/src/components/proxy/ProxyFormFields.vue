@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Check, Close, Connection, QuestionFilled } from '@element-plus/icons-vue'
-import type { Proxy } from '@shared/ipc/data.types'
+import type { Group, Proxy } from '@shared/ipc/data.types'
 import type { ProxyFormModel } from '@renderer/views/cloudPhone/services/proxyService'
 import { ProxyCheckStrategyList } from '@renderer/utils/constant'
 import { useI18n } from 'vue-i18n'
 import CustomProxyInput from './CustomProxyInput.vue'
 import type { CustomProxyFormModel, ParsedProxyResult } from './customProxyTypes'
 import { createDefaultCustomProxyForm } from './customProxyTypes'
+import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 
 interface TestResult {
   success: boolean
@@ -19,6 +20,8 @@ const props = withDefaults(
   defineProps<{
     form: ProxyFormModel
     proxyList: Proxy[]
+    proxyGroups?: Group[]
+    engineVisible?: boolean
     disabled?: boolean
     testResult?: TestResult | null
     checking?: boolean
@@ -30,6 +33,8 @@ const props = withDefaults(
   }>(),
   {
     disabled: false,
+    proxyGroups: () => [],
+    engineVisible: true,
     testResult: null,
     checking: false,
     checkStrategy: 'default',
@@ -95,7 +100,7 @@ const updateForm = (patch: Partial<ProxyFormModel>) => {
 <template>
   <div class="proxy-form-fields">
     <!-- 代理引擎 -->
-    <el-form-item prop="engineType" class="proxy-field-item">
+    <el-form-item v-if="engineVisible" prop="engineType" class="proxy-field-item">
       <template #label>
         <span class="engine-type-label">
           {{ t('cloudPhone.engineType') }}
@@ -147,26 +152,19 @@ const updateForm = (patch: Partial<ProxyFormModel>) => {
       <!-- 选择代理模式 -->
       <template v-if="isSelectMode">
         <el-form-item prop="id" class="proxy-select-item compact-form-item">
-          <el-select
+          <ProxyCascader
             :model-value="form.id"
-            filterable
+            :groups="proxyGroups"
+            :proxies="proxyList"
             :placeholder="t('cloudPhone.selectProxyPlaceholder')"
             :disabled="disabled"
-            style="width: 100%"
             @update:model-value="
               (val: string) => {
                 updateForm({ id: val })
                 emit('proxy-change')
               }
             "
-          >
-            <el-option
-              v-for="item in proxyList"
-              :key="item.id"
-              :label="`${item.name}(${item.host}:${item.port})`"
-              :value="item.id"
-            />
-          </el-select>
+          />
         </el-form-item>
 
         <!-- 出口信息 -->
@@ -266,21 +264,14 @@ const updateForm = (patch: Partial<ProxyFormModel>) => {
       </div>
       <div v-if="form.isTransferAgent" class="transfer-select-wrapper">
         <el-form-item prop="transferAgentId" class="compact-form-item">
-          <el-select
+          <ProxyCascader
             :model-value="form.transferAgentId"
-            filterable
+            :groups="proxyGroups"
+            :proxies="proxyList"
             :placeholder="t('cloudPhone.selectTransferAgent')"
             :disabled="disabled"
-            style="width: 100%"
             @update:model-value="updateForm({ transferAgentId: $event as string })"
-          >
-            <el-option
-              v-for="item in proxyList"
-              :key="item.id"
-              :label="`${item.name}(${item.host}:${item.port})`"
-              :value="item.id"
-            />
-          </el-select>
+          />
         </el-form-item>
       </div>
     </div>

@@ -3,7 +3,7 @@
  */
 
 /** 窗口类型 */
-export type WindowType = 'main' | 'cloud'
+export type WindowType = 'main' | 'cloud' | 'scene'
 
 /** 窗口标识 */
 export interface WindowId {

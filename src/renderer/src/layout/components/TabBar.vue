@@ -2,7 +2,7 @@
   <div class="tab-bar" ref="containerRef">
     <!-- 可见的 tab -->
     <div
-      v-for="(tab, index) in tabs"
+      v-for="(tab, index) in configuredVisibleTabs"
       :key="tab.key"
       v-show="index < visibleCount"
       :class="['tab-item', { active: activeTab === tab.key, 'tab-highlight': tab.highlight }]"
@@ -33,9 +33,9 @@
   <!-- 离屏测量容器：始终渲染全部 tab，用于获取真实宽度 -->
   <div class="tab-measure" aria-hidden="true" ref="measureContainerRef">
     <div
-      v-for="tab in tabs"
+      v-for="tab in configuredVisibleTabs"
       :key="tab.key"
-      :ref="(el) => setMeasureRef(el as HTMLElement | null, tabs.indexOf(tab))"
+      :ref="(el) => setMeasureRef(el as HTMLElement | null, configuredVisibleTabs.indexOf(tab))"
       class="tab-item"
     >
       <svg-icon :name="tab.icon" :size="20" />
@@ -51,17 +51,42 @@ import { SvgIcon } from '@renderer/components'
 import { useI18n } from 'vue-i18n'
 import { More } from '@element-plus/icons-vue'
 import { getVisibleTabCount } from './tabOverflow'
+import { ipc } from '@renderer/core/ipc'
+import { CONFIG_EVENTS } from '@shared/ipc/config.types'
+import { CUSTOM_SCENE_EVENTS } from '@shared/ipc/customScene.types'
+import {
+  CONFIG_KEYS,
+  DEFAULT_VISIBLE_NAV_MENUS,
+  parseVisibleNavMenus,
+  type NavMenuKey
+} from '@shared/constant'
 
 const { t, locale } = useI18n()
 const router = useRouter()
 const route = useRoute()
 
-const tabs = computed(() => [
+interface Tab {
+  key: NavMenuKey
+  label: string
+  icon: string
+  path: string
+  externalWindow?: boolean
+  highlight?: boolean
+}
+
+const tabs = computed<Tab[]>(() => [
   { key: 'cloud', label: t('layout.cloud'), icon: 'phone', path: '/cloud' },
   { key: 'host', label: t('layout.host'), icon: 'host', path: '/host' },
   { key: 'image', label: t('layout.image'), icon: 'image', path: '/image' },
   { key: 'proxy', label: t('layout.proxy'), icon: 'proxy', path: '/proxy' },
   { key: 'frp', label: t('layout.frp'), icon: 'tunnel', path: '/frp' },
+  {
+    key: 'customScenes',
+    label: t('layout.customScenes'),
+    icon: 'automation',
+    path: '',
+    externalWindow: true
+  },
   {
     key: 'automation',
     label: t('layout.automation'),
@@ -77,7 +102,9 @@ const activeTab = shallowRef('cloud')
 watch(
   () => route.path,
   (newPath) => {
-    const tab = tabs.value.find((t) => newPath === t.path || newPath.startsWith(t.path + '/'))
+    const tab = tabs.value.find(
+      (t) => !t.externalWindow && (newPath === t.path || newPath.startsWith(t.path + '/'))
+    )
     activeTab.value = tab ? tab.key : ''
   },
   { immediate: true }
@@ -85,14 +112,26 @@ watch(
 
 const handleTabClick = (key: string) => {
   const tab = tabs.value.find((t) => t.key === key)
-  if (tab) router.push(tab.path)
+  if (!tab) return
+
+  if (tab.externalWindow) {
+    ipc.send(CUSTOM_SCENE_EVENTS.OPEN_WINDOW)
+    return
+  }
+
+  router.push(tab.path)
 }
 
 // ── 溢出检测 ──────────────────────────────────────────
 const containerRef = ref<HTMLElement>()
 const measureContainerRef = ref<HTMLElement>()
 const measureRefs: (HTMLElement | null)[] = []
-const visibleCount = shallowRef(tabs.value.length)
+const configuredVisibleMenuKeys = ref<NavMenuKey[]>([...DEFAULT_VISIBLE_NAV_MENUS])
+const configuredVisibleTabs = computed(() => {
+  const visibleKeys = new Set(configuredVisibleMenuKeys.value)
+  return tabs.value.filter((tab) => visibleKeys.has(tab.key))
+})
+const visibleCount = shallowRef(configuredVisibleTabs.value.length)
 
 const GAP = 4
 const MORE_BTN_WIDTH = 44 // "..." 按钮宽度 + gap
@@ -103,17 +142,19 @@ const setMeasureRef = (el: HTMLElement | null, index: number) => {
 }
 
 const readTabWidths = () =>
-  tabs.value.map((_, index) => {
+  configuredVisibleTabs.value.map((_, index) => {
     const el = measureRefs[index]
     return el ? el.offsetWidth + GAP : 0
   })
 
 const computeVisible = () => {
+  const hasConfiguredHiddenTabs = configuredVisibleTabs.value.length < tabs.value.length
   const nextVisibleCount = getVisibleTabCount({
-    containerWidth: containerRef.value?.offsetWidth ?? 0,
-    tabCount: tabs.value.length,
+    containerWidth:
+      (containerRef.value?.offsetWidth ?? 0) - (hasConfiguredHiddenTabs ? MORE_BTN_WIDTH : 0),
+    tabCount: configuredVisibleTabs.value.length,
     tabWidths: readTabWidths(),
-    moreButtonWidth: MORE_BTN_WIDTH
+    moreButtonWidth: hasConfiguredHiddenTabs ? 0 : MORE_BTN_WIDTH
   })
 
   if (nextVisibleCount === null) {
@@ -164,6 +205,14 @@ onMounted(() => {
   }
 
   scheduleComputeVisible()
+
+  void ipc
+    .invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.DEFAULT_VISIBLE_MENUS)
+    .then((res) => {
+      if (res.success) {
+        configuredVisibleMenuKeys.value = parseVisibleNavMenus(res.data)
+      }
+    })
 })
 
 onUnmounted(() => {
@@ -177,7 +226,31 @@ onUnmounted(() => {
 // 语言切换后标签文字宽度变了，重新计算
 watch(locale, () => scheduleComputeVisible(), { flush: 'post' })
 
-const overflowTabs = computed(() => tabs.value.slice(visibleCount.value))
+watch(
+  configuredVisibleTabs,
+  () => {
+    visibleCount.value = configuredVisibleTabs.value.length
+    scheduleComputeVisible()
+  },
+  { flush: 'post' }
+)
+
+const stopConfigUpdated = ipc.on<{ key: string; value?: string }>(
+  CONFIG_EVENTS.CONFIG_UPDATED,
+  ({ key, value }) => {
+    if (key === CONFIG_KEYS.DEFAULT_VISIBLE_MENUS) {
+      configuredVisibleMenuKeys.value = parseVisibleNavMenus(value)
+    }
+  }
+)
+
+onUnmounted(stopConfigUpdated)
+
+const visibleTabs = computed(() => configuredVisibleTabs.value.slice(0, visibleCount.value))
+const overflowTabs = computed(() => {
+  const visibleKeys = new Set(visibleTabs.value.map((tab) => tab.key))
+  return tabs.value.filter((tab) => !visibleKeys.has(tab.key))
+})
 const isOverflowActive = computed(() => overflowTabs.value.some((t) => t.key === activeTab.value))
 </script>
 

@@ -152,11 +152,17 @@ export const PROXIES_SCHEMA: TableSchema = {
   name: 'proxies',
   columns: [
     { name: 'id', type: 'TEXT', primaryKey: true },
+    // 所属代理分组；不可为空时使用内置分组 proxy_default。
+    { name: 'groupId', type: 'TEXT', defaultValue: 'proxy_default' },
     { name: 'name', type: 'TEXT', notNull: true },
     { name: 'protocol', type: 'TEXT', notNull: true },
     { name: 'host', type: 'TEXT', notNull: true },
     { name: 'port', type: 'INTEGER', notNull: true },
     { name: 'lastCheckStatus', type: 'TEXT' },
+    // 最近一次检测失败原因；成功或未检测时可为空。
+    { name: 'lastCheckError', type: 'TEXT' },
+    // 最近一次检测时间，Unix 毫秒时间戳；未检测时可为空。
+    { name: 'lastCheckTime', type: 'INTEGER' },
     { name: 'username', type: 'TEXT' },
     { name: 'password', type: 'TEXT' },
     { name: 'rawLink', type: 'TEXT' },
@@ -168,8 +174,65 @@ export const PROXIES_SCHEMA: TableSchema = {
     { name: 'createTime', type: 'INTEGER', defaultValue: 0 }
   ],
   indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_name ON proxies(name)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_host ON proxies(host)'
+  ],
+  foreignKeys: ['FOREIGN KEY (groupId) REFERENCES groups(id)']
+}
+
+// 代理检测历史；每次批量检测为每个代理保存一条不可变结果。
+export const PROXY_TEST_HISTORY_SCHEMA: TableSchema = {
+  name: 'proxy_test_history',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'taskId', type: 'TEXT', notNull: true },
+    { name: 'proxyId', type: 'TEXT', notNull: true },
+    { name: 'proxyName', type: 'TEXT', notNull: true },
+    // 检测状态：success 或 failed。
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'error', type: 'TEXT' },
+    { name: 'ip', type: 'TEXT' },
+    { name: 'country', type: 'TEXT' },
+    { name: 'city', type: 'TEXT' },
+    { name: 'timezone', type: 'TEXT' },
+    { name: 'loc', type: 'TEXT' },
+    // 实际尝试次数，最小值为 1。
+    { name: 'attempts', type: 'INTEGER', defaultValue: 1 },
+    // 检测耗时，单位毫秒。
+    { name: 'duration', type: 'INTEGER', defaultValue: 0 },
+    // 检测完成时间，Unix 毫秒时间戳。
+    { name: 'checkTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_proxy_test_history_proxy_id ON proxy_test_history(proxyId)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_test_history_check_time ON proxy_test_history(checkTime)'
+  ]
+}
+
+// 代理与云机的历史绑定；云机或代理删除后仍保留审计记录。
+export const PROXY_DEVICE_BINDINGS_SCHEMA: TableSchema = {
+  name: 'proxy_device_bindings',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'proxyId', type: 'TEXT', notNull: true },
+    { name: 'deviceKey', type: 'TEXT', notNull: true },
+    { name: 'deviceId', type: 'TEXT', notNull: true },
+    { name: 'hostId', type: 'TEXT' },
+    { name: 'hostIp', type: 'TEXT' },
+    { name: 'deviceName', type: 'TEXT', notNull: true },
+    { name: 'hostName', type: 'TEXT' },
+    // active、closed、replaced 或 deleted。
+    { name: 'status', type: 'TEXT', notNull: true },
+    { name: 'firstBoundAt', type: 'INTEGER', notNull: true },
+    { name: 'lastBoundAt', type: 'INTEGER', notNull: true },
+    { name: 'lastVerifiedAt', type: 'INTEGER' },
+    { name: 'endedAt', type: 'INTEGER' }
+  ],
+  indexes: [
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_proxy_device_bindings_proxy_device ON proxy_device_bindings(proxyId, deviceKey)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_device_bindings_proxy_status ON proxy_device_bindings(proxyId, status)',
+    'CREATE INDEX IF NOT EXISTS idx_proxy_device_bindings_device_status ON proxy_device_bindings(deviceKey, status)'
   ]
 }
 
@@ -185,6 +248,80 @@ export const AUTOMATION_SCRIPTS_SCHEMA: TableSchema = {
     { name: 'updateTime', type: 'INTEGER', defaultValue: 0 }
   ],
   indexes: ['CREATE INDEX IF NOT EXISTS idx_automation_scripts_name ON automation_scripts(name)']
+}
+
+// 用户导入的 Python 场景元数据。
+export const CUSTOM_SCENES_SCHEMA: TableSchema = {
+  name: 'custom_scenes',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'displayName', type: 'TEXT', notNull: true },
+    { name: 'description', type: 'TEXT' },
+    { name: 'version', type: 'TEXT', notNull: true },
+    { name: 'sdkVersion', type: 'TEXT', notNull: true },
+    { name: 'configVersion', type: 'INTEGER', defaultValue: 1 },
+    { name: 'manifest', type: 'TEXT', notNull: true },
+    { name: 'installPath', type: 'TEXT', notNull: true },
+    { name: 'configPath', type: 'TEXT', notNull: true },
+    // ready、migration_required 或 invalid。
+    { name: 'configState', type: 'TEXT', defaultValue: 'ready' },
+    { name: 'createTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'updateTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: ['CREATE INDEX IF NOT EXISTS idx_custom_scenes_update ON custom_scenes(updateTime)']
+}
+
+// 一次批量场景运行的汇总记录。
+export const SCENE_RUNS_SCHEMA: TableSchema = {
+  name: 'scene_runs',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'sceneId', type: 'TEXT', notNull: true },
+    { name: 'sceneName', type: 'TEXT', notNull: true },
+    // queued、running、success、failed 或 stopped。
+    { name: 'status', type: 'TEXT', notNull: true },
+    // 同时运行的设备任务数，最小值为 1。
+    { name: 'concurrency', type: 'INTEGER', defaultValue: 5 },
+    // 单次设备请求超时，单位秒。
+    { name: 'requestTimeout', type: 'REAL', defaultValue: 30 },
+    { name: 'total', type: 'INTEGER', defaultValue: 0 },
+    { name: 'success', type: 'INTEGER', defaultValue: 0 },
+    { name: 'failed', type: 'INTEGER', defaultValue: 0 },
+    { name: 'stopped', type: 'INTEGER', defaultValue: 0 },
+    { name: 'startTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'endTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_scene_runs_scene ON scene_runs(sceneId)',
+    'CREATE INDEX IF NOT EXISTS idx_scene_runs_start ON scene_runs(startTime)'
+  ]
+}
+
+// 场景批次中每台云机对应的 Python 子进程记录。
+export const SCENE_RUN_TASKS_SCHEMA: TableSchema = {
+  name: 'scene_run_tasks',
+  columns: [
+    { name: 'id', type: 'TEXT', primaryKey: true },
+    { name: 'runId', type: 'TEXT', notNull: true },
+    { name: 'sceneId', type: 'TEXT', notNull: true },
+    { name: 'deviceId', type: 'TEXT', notNull: true },
+    { name: 'deviceName', type: 'TEXT', notNull: true },
+    { name: 'deviceHost', type: 'TEXT', notNull: true },
+    // queued、running、success、failed 或 stopped。
+    { name: 'status', type: 'TEXT', notNull: true },
+    // 操作系统进程号；尚未启动时为 0。
+    { name: 'pid', type: 'INTEGER', defaultValue: 0 },
+    { name: 'exitCode', type: 'INTEGER' },
+    { name: 'error', type: 'TEXT' },
+    { name: 'logPath', type: 'TEXT', notNull: true },
+    { name: 'queueIndex', type: 'INTEGER', defaultValue: 0 },
+    { name: 'startTime', type: 'INTEGER', defaultValue: 0 },
+    { name: 'endTime', type: 'INTEGER', defaultValue: 0 }
+  ],
+  indexes: [
+    'CREATE INDEX IF NOT EXISTS idx_scene_tasks_run ON scene_run_tasks(runId)',
+    'CREATE INDEX IF NOT EXISTS idx_scene_tasks_status ON scene_run_tasks(status)'
+  ]
 }
 
 // Workflows 工作流表结构
@@ -367,8 +504,13 @@ export const ALL_TABLES: TableSchema[] = [
   CONFIGS_SCHEMA,
   IMAGES_SCHEMA,
   PROXIES_SCHEMA,
+  PROXY_TEST_HISTORY_SCHEMA,
+  PROXY_DEVICE_BINDINGS_SCHEMA,
   AUTOMATION_SCRIPTS_SCHEMA,
   WORKFLOWS_SCHEMA,
+  CUSTOM_SCENES_SCHEMA,
+  SCENE_RUNS_SCHEMA,
+  SCENE_RUN_TASKS_SCHEMA,
   CUSTOM_ADIS_SCHEMA,
   BATCH_TASKS_SCHEMA,
   BATCH_TASK_ITEMS_SCHEMA,
@@ -408,5 +550,5 @@ export function generateCreateTableSQL(schema: TableSchema): string {
 }
 
 // 数据库版本配置
-export const DB_VERSION = 13 // frp_config 增加 proxy_bind_local 字段
+export const DB_VERSION = 14 // 合并 Fix 代理分组、检测历史、绑定与场景表
 export const DB_VERSION_KEY = 'user_version'

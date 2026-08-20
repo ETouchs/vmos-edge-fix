@@ -24,6 +24,7 @@ const isImporting = shallowRef(false)
 const fileName = shallowRef('')
 const parseError = shallowRef<string | null>(null)
 const showInvalidList = shallowRef(false)
+const targetGroupId = shallowRef('proxy_default')
 
 // shallowRef：只追踪数组引用替换，内部元素保持普通对象，避免 IPC 结构化克隆失败
 const validItems = shallowRef<ProxyExportItem[]>([])
@@ -44,8 +45,9 @@ const reset = () => {
   importResult.value = null
 }
 
-const open = () => {
+const open = (groupId: string = 'proxy_default') => {
   reset()
+  targetGroupId.value = groupId
   visible.value = true
 }
 
@@ -151,7 +153,10 @@ const handleImport = async () => {
   try {
     const res = await ipc.invoke<{ success: number; failed: number; errors: string[] }>(
       PROXY_EVENTS.BATCH_ADD_PROXY,
-      validItems.value
+      validItems.value.map((item) => ({
+        ...item,
+        groupId: targetGroupId.value
+      }))
     )
     if (res.success && res.data) {
       importResult.value = res.data

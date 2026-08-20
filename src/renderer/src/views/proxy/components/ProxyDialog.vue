@@ -272,6 +272,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 
 const visible = ref(false)
+const targetGroupId = ref('proxy_default')
 const saving = ref(false)
 const checking = ref(false)
 const testResult = ref<{ success: boolean; data?: any; error?: string } | null>(null)
@@ -288,7 +289,7 @@ const emit = defineEmits<{
 const formRef = ref<InstanceType<typeof ElForm>>()
 
 // 扩展的表单数据（包含所有协议的字段）
-interface ExtendedFormData extends Omit<Proxy, 'createTime' | 'lastCheckStatus'> {
+interface ExtendedFormData extends Omit<Proxy, 'groupId' | 'createTime' | 'lastCheckStatus'> {
   id: string
   name: string
   protocol: 'http' | 'https' | 'socks5' | 'vmess' | 'vless' | 'ss' | 'ssr'
@@ -386,6 +387,36 @@ const portValidator = (_rule: any, value: any, callback: any) => {
   }
 }
 
+const normalizeSsPluginOpts = (value: unknown) => {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
+    return undefined
+  }
+
+  let pluginOpts = value
+  if (typeof pluginOpts === 'string') {
+    try {
+      pluginOpts = JSON.parse(pluginOpts)
+    } catch {
+      throw new Error(t('proxy.pluginOptsInvalid'))
+    }
+  }
+
+  if (typeof pluginOpts !== 'object' || Array.isArray(pluginOpts)) {
+    throw new Error(t('proxy.pluginOptsInvalid'))
+  }
+
+  return pluginOpts
+}
+
+const pluginOptsValidator = (_rule: any, value: unknown, callback: (error?: Error) => void) => {
+  try {
+    normalizeSsPluginOpts(value)
+    callback()
+  } catch (error) {
+    callback(error instanceof Error ? error : new Error(t('proxy.pluginOptsInvalid')))
+  }
+}
+
 const formRules = computed(() => {
   const baseRules: any = {
     name: [{ required: true, message: t('proxy.namePlaceholder'), trigger: 'blur' }],
@@ -417,6 +448,7 @@ const formRules = computed(() => {
       { required: true, message: t('proxy.serverAddressRequired'), trigger: 'blur' }
     ]
     baseRules['ss.port'] = [{ validator: portValidator, trigger: ['blur', 'change'] }]
+    baseRules['ss.plugin-opts'] = [{ validator: pluginOptsValidator, trigger: 'blur' }]
   } else if (protocol === 'ssr') {
     // SSR 协议
     baseRules['ssr.server'] = [
@@ -544,6 +576,9 @@ const buildUpdateData = () => {
   if (!entry) return base
 
   const cfg = { ...entry.config }
+  if (protocol === 'ss') {
+    cfg['plugin-opts'] = normalizeSsPluginOpts(cfg['plugin-opts'])
+  }
 
   // 优先存原始 URI，检测时由 SDK parseUri 解析，保证解析逻辑统一
   const originalUri = parseInput.value.trim()
@@ -564,7 +599,10 @@ const handleSave = async () => {
 
   saving.value = true
   try {
-    const updateData = buildUpdateData()
+    const updateData = {
+      ...buildUpdateData(),
+      ...(operationType.value === 'add' ? { groupId: targetGroupId.value } : {})
+    }
 
     const res =
       operationType.value === 'edit'
@@ -631,9 +669,14 @@ const handleCheckStrategyChange = () => {
   getCheckStrategy()
 }
 
-const init = (proxy?: Proxy | null, type: 'add' | 'edit' = 'add') => {
+const init = (
+  proxy?: Proxy | null,
+  type: 'add' | 'edit' = 'add',
+  groupId: string = 'proxy_default'
+) => {
   visible.value = true
   operationType.value = type
+  targetGroupId.value = groupId
   getCheckStrategy()
 
   if (!proxy || type !== 'edit') return

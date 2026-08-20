@@ -51,6 +51,31 @@
             />
           </div>
         </div>
+
+        <div class="config-item">
+          <div class="config-label">
+            <span>{{ t('settings.defaultVisibleMenus') }}</span>
+          </div>
+          <el-select
+            v-model="form.defaultVisibleMenus"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            :placeholder="t('settings.selectDefaultVisibleMenus')"
+            style="width: 360px"
+            @change="handleDefaultVisibleMenusChange"
+          >
+            <el-option
+              v-for="option in navMenuOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
+        <div class="setting-desc menu-setting-desc">
+          {{ t('settings.defaultVisibleMenusDesc') }}
+        </div>
       </div>
 
       <div class="group-header" style="margin-top: 40px">
@@ -380,6 +405,31 @@
         </div>
       </div>
 
+      <div class="group-header" style="margin-top: 40px">
+        <h3 class="group-title">{{ t('settings.proxySettings') }}</h3>
+        <div class="group-divider"></div>
+      </div>
+      <div class="group-content">
+        <div class="config-item">
+          <div class="config-label">
+            <span>{{ t('settings.proxyEngineVisible') }}</span>
+          </div>
+          <el-switch v-model="form.proxyEngineVisible" @change="handleProxyEngineVisibleChange" />
+        </div>
+        <div class="config-item">
+          <div class="config-label">
+            <span>{{ t('settings.defaultProxyEngine') }}</span>
+          </div>
+          <el-radio-group
+            v-model="form.defaultProxyEngineType"
+            @change="handleDefaultProxyEngineTypeChange"
+          >
+            <el-radio :value="0">{{ t('settings.proxyEngineStandard') }}</el-radio>
+            <el-radio :value="1">{{ t('settings.proxyEngineEnhanced') }}</el-radio>
+          </el-radio-group>
+        </div>
+      </div>
+
       <el-form ref="configFormRef" :model="configForm" :rules="configRules">
         <div class="group-header" style="margin-top: 40px">
           <h3 class="group-title">{{ t('settings.proxyCheck') }}</h3>
@@ -535,7 +585,18 @@ import { ipc } from '@renderer/core/ipc'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
 import { SHARED_EVENTS } from '@shared/ipc/shared.types'
 import { MEDIAMTX_GET_STATUS } from '@shared/ipc/channels'
-import { CONFIG_KEYS } from '@shared/constant'
+import {
+  CONFIG_KEYS,
+  DEFAULT_PROXY_ENGINE_TYPE,
+  DEFAULT_PROXY_ENGINE_VISIBLE,
+  DEFAULT_VISIBLE_NAV_MENUS,
+  NAV_MENU_KEYS,
+  parseProxyEngineType,
+  parseProxyEngineVisible,
+  parseVisibleNavMenus,
+  type ProxyEngineType,
+  type NavMenuKey
+} from '@shared/constant'
 import { useI18n } from 'vue-i18n'
 import type { MediaServerStatus } from '@shared/ipc/mediaMtx.types'
 import { copyToClipboard } from '@renderer/utils'
@@ -586,9 +647,12 @@ const form = ref({
   maxDisplaySide: 600,
   hardwareAcceleration: false,
   mainWindowSize: 'standard',
+  defaultVisibleMenus: [...DEFAULT_VISIBLE_NAV_MENUS] as NavMenuKey[],
   wheelSpeed: 100,
   keepHoverMove: false,
   minimizeToTray: false,
+  proxyEngineVisible: DEFAULT_PROXY_ENGINE_VISIBLE,
+  defaultProxyEngineType: DEFAULT_PROXY_ENGINE_TYPE as ProxyEngineType,
   streamFps: 30,
   streamBitrate: 2
 })
@@ -688,6 +752,13 @@ const mainWindowPresetOptions = computed(() => [
   { value: 'extra-large', label: t('settings.wideScreen'), desc: '1920 x 1080' }
 ])
 
+const navMenuOptions = computed(() =>
+  NAV_MENU_KEYS.map((key) => ({
+    value: key,
+    label: t(`layout.${key}`)
+  }))
+)
+
 const PRESETS = {
   low: 480,
   medium: 600,
@@ -719,6 +790,20 @@ const loadConfig = async () => {
       form.value.mainWindowSize = mainWindowSizeRes.data
       currentMainWindowPreset.value = mainWindowSizeRes.data
     }
+
+    const defaultVisibleMenusRes = await ipc.invoke<string>(
+      CONFIG_EVENTS.GET_CONFIGS,
+      CONFIG_KEYS.DEFAULT_VISIBLE_MENUS
+    )
+    form.value.defaultVisibleMenus = parseVisibleNavMenus(defaultVisibleMenusRes.data)
+
+    const [proxyEngineVisibleRes, defaultProxyEngineTypeRes] = await Promise.all([
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_VISIBLE),
+      ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE)
+    ])
+    form.value.proxyEngineVisible = parseProxyEngineVisible(proxyEngineVisibleRes.data)
+    form.value.defaultProxyEngineType = parseProxyEngineType(defaultProxyEngineTypeRes.data)
+
     // 加载代理检测配置
     const providerTypeRes = await ipc.invoke<string>(
       CONFIG_EVENTS.GET_CONFIGS,
@@ -846,6 +931,27 @@ const handleKeepHoverMoveChange = (val: any) => {
 const handleMinimizeToTrayChange = (val: any) => {
   form.value.minimizeToTray = val
   saveGenericConfig(CONFIG_KEYS.MINIMIZE_TO_TRAY, val ? '1' : '0')
+}
+
+const handleDefaultVisibleMenusChange = (menus: NavMenuKey[]) => {
+  const selectedMenus = new Set(menus)
+  form.value.defaultVisibleMenus = NAV_MENU_KEYS.filter((key) => selectedMenus.has(key))
+  saveGenericConfig(
+    CONFIG_KEYS.DEFAULT_VISIBLE_MENUS,
+    JSON.stringify(form.value.defaultVisibleMenus)
+  )
+}
+
+const handleProxyEngineVisibleChange = (value: string | number | boolean) => {
+  const visible = value === true
+  form.value.proxyEngineVisible = visible
+  saveGenericConfig(CONFIG_KEYS.PROXY_ENGINE_VISIBLE, visible ? '1' : '0')
+}
+
+const handleDefaultProxyEngineTypeChange = (value: string | number | boolean | undefined) => {
+  const engineType = Number(value) === 0 ? 0 : 1
+  form.value.defaultProxyEngineType = engineType
+  saveGenericConfig(CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE, String(engineType))
 }
 
 const handleStreamFpsChange = (val: number | undefined) => {
@@ -1334,6 +1440,12 @@ onMounted(() => {
   margin-top: 24px;
   font-size: 12px;
   color: var(--el-color-danger);
+}
+
+.menu-setting-desc {
+  margin-top: -8px;
+  margin-bottom: 20px;
+  color: var(--el-text-color-secondary);
 }
 
 .log-action-area {

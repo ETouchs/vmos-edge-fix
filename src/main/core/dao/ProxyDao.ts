@@ -59,7 +59,7 @@ export class ProxyDao extends BaseDao<Proxy> {
    * 查询代理（根据名称或主机）
    * @param options 查询选项
    */
-  public queryProxies(options: { name?: string; host?: string }): Proxy[] {
+  public queryProxies(options: { name?: string; host?: string; groupId?: string }): Proxy[] {
     try {
       let sql = 'SELECT * FROM proxies WHERE 1=1'
       const params: any[] = []
@@ -74,6 +74,11 @@ export class ProxyDao extends BaseDao<Proxy> {
         params.push(`%${options.host}%`)
       }
 
+      if (options.groupId) {
+        sql += ' AND groupId = ?'
+        params.push(options.groupId)
+      }
+
       sql += ' ORDER BY name ASC, createTime DESC'
 
       const rows = this.dbInstance.db.prepare(sql).all(...params)
@@ -81,5 +86,18 @@ export class ProxyDao extends BaseDao<Proxy> {
     } catch (error) {
       throw error
     }
+  }
+
+  public moveProxies(ids: string[], groupId: string): number {
+    const stmt = this.dbInstance.db.prepare(
+      'UPDATE proxies SET groupId = ? WHERE id = ? AND groupId != ?'
+    )
+    return ids.reduce((count, id) => count + stmt.run(groupId, id, groupId).changes, 0)
+  }
+
+  public moveAllToGroup(fromGroupId: string, toGroupId: string): number {
+    return this.dbInstance.db
+      .prepare('UPDATE proxies SET groupId = ? WHERE groupId = ?')
+      .run(toGroupId, fromGroupId).changes
   }
 }

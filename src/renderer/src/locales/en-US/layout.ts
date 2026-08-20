@@ -15,6 +15,7 @@ export default {
   host: 'Host',
   image: 'Image',
   proxy: 'Proxy',
+  customScenes: 'Scenes',
   phone: 'Phone',
   automation: 'Automation',
   aiAgent: 'AI Agent',

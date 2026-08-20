@@ -3,9 +3,14 @@ import { ElMessage } from 'element-plus'
 import { ipc } from '@renderer/core/ipc'
 import { parseCoordinate } from '@renderer/utils'
 import { request, buildApiUrl, API_CONFIG, getErrorMessage } from '@shared/api'
-import { CONFIG_KEYS } from '@shared/constant'
+import {
+  CONFIG_KEYS,
+  parseProxyEngineType,
+  parseProxyEngineVisible,
+  type ProxyEngineType
+} from '@shared/constant'
 import { CONFIG_EVENTS } from '@shared/ipc/config.types'
-import { DATA_EVENTS, type Device, type Proxy } from '@shared/ipc/data.types'
+import { DATA_EVENTS, type Device, type Group, type Proxy } from '@shared/ipc/data.types'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { languages } from '../data/languages'
@@ -66,15 +71,25 @@ const proxyNameMap: Record<string, string> = {
   vless: 'vless'
 }
 
-export const createDefaultProxyForm = (): ProxyFormModel => ({
+export const createDefaultProxyForm = (engineType = 1): ProxyFormModel => ({
   id: '',
   dnsOverProxyDisabled: true,
   udpDisabled: true,
   ipSimulatorDisabled: true,
   isTransferAgent: false,
   transferAgentId: '',
-  engineType: 0
+  engineType: engineType === 0 ? 0 : 1
 })
+
+export const resolveProxyEngineType = (
+  visible: boolean,
+  selectedEngineType: number,
+  defaultEngineType: number
+): number => {
+  const normalizedDefault = defaultEngineType === 0 ? 0 : 1
+  if (!visible) return normalizedDefault
+  return selectedEngineType === 0 ? 0 : 1
+}
 
 export const createEmptyCurrentProxy = (): CurrentProxyInfo => ({
   engineType: 0,
@@ -89,6 +104,31 @@ const DEFAULT_EXTRA_DATA_KEY = 'extraData'
 
 const getProxyById = (proxyList: Proxy[], id: string) => proxyList.find((item) => item.id === id)
 
+const normalizeProxyRuntimeConfig = (
+  config: Record<string, any>,
+  parseConfigFailedMessage: string
+) => {
+  const normalized = { ...config }
+  if (typeof normalized['plugin-opts'] !== 'string') return normalized
+
+  const rawPluginOpts = normalized['plugin-opts'].trim()
+  if (!rawPluginOpts) {
+    delete normalized['plugin-opts']
+    return normalized
+  }
+
+  try {
+    const pluginOpts = JSON.parse(rawPluginOpts)
+    if (!pluginOpts || typeof pluginOpts !== 'object' || Array.isArray(pluginOpts)) {
+      throw new Error(parseConfigFailedMessage)
+    }
+    normalized['plugin-opts'] = pluginOpts
+    return normalized
+  } catch {
+    throw new Error(parseConfigFailedMessage)
+  }
+}
+
 const mergeConfig = (
   params: Record<string, any>,
   rawLink: string | undefined,
@@ -98,7 +138,7 @@ const mergeConfig = (
 
   if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//.test(rawLink)) {
     try {
-      const config = parseUri(rawLink)
+      const config = normalizeProxyRuntimeConfig(parseUri(rawLink), parseConfigFailedMessage)
       return { ...params, ...config }
     } catch {
       throw new Error(parseConfigFailedMessage)
@@ -108,7 +148,7 @@ const mergeConfig = (
   try {
     return {
       ...params,
-      ...JSON.parse(rawLink)
+      ...normalizeProxyRuntimeConfig(JSON.parse(rawLink), parseConfigFailedMessage)
     }
   } catch {
     throw new Error(parseConfigFailedMessage)
@@ -360,6 +400,36 @@ export const fetchProxyList = async () => {
   return res.data || []
 }
 
+export const fetchProxyGroups = async (): Promise<Group[]> => {
+  const res = await ipc.invoke<Group[]>(DATA_EVENTS.GET_GROUPS)
+  if (!res.success) {
+    throw new Error(res.error || 'Failed to load proxy groups')
+  }
+
+  return (res.data || []).filter((group) => group.type === 'proxy')
+}
+
+export const fetchProxyEngineConfig = async (): Promise<{
+  visible: boolean
+  defaultType: ProxyEngineType
+}> => {
+  const [visibleRes, defaultTypeRes] = await Promise.all([
+    ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_VISIBLE),
+    ipc.invoke<string>(CONFIG_EVENTS.GET_CONFIGS, CONFIG_KEYS.PROXY_ENGINE_DEFAULT_TYPE)
+  ])
+
+  if (!visibleRes.success || !defaultTypeRes.success) {
+    throw new Error(
+      visibleRes.error || defaultTypeRes.error || 'Failed to load proxy engine config'
+    )
+  }
+
+  return {
+    visible: parseProxyEngineVisible(visibleRes.data),
+    defaultType: parseProxyEngineType(defaultTypeRes.data)
+  }
+}
+
 export const fetchProxyCheckStrategy = async () => {
   const res = await ipc.invoke<string>(
     CONFIG_EVENTS.GET_CONFIGS,
@@ -600,20 +670,27 @@ export const buildCustomProxyPayload = (
   )
 
   // IP 仿真
-  if (options.ipSimulatorMode === 'custom-params' && form.ipSimulatorDisabled && proxyInfo) {
-    const language = proxyInfo.country
-      ? languages.find((item) => item.countryCode === proxyInfo.country)?.languageCode
-      : undefined
-    const coordinate = proxyInfo.loc ? parseCoordinate(proxyInfo.loc, 'latlng') : undefined
+  if (options.ipSimulatorMode === 'custom-params') {
+    if (form.ipSimulatorDisabled && proxyInfo) {
+      const language = proxyInfo.country
+        ? languages.find((item) => item.countryCode === proxyInfo.country)?.languageCode
+        : undefined
+      const coordinate = proxyInfo.loc ? parseCoordinate(proxyInfo.loc, 'latlng') : undefined
 
-    params[options.extraDataKey || DEFAULT_EXTRA_DATA_KEY] = {
-      enabled: true,
-      country: proxyInfo.country,
-      language,
-      timezone: proxyInfo.timezone,
-      longitude: coordinate?.longitude,
-      latitude: coordinate?.latitude,
-      isRestart: options.isRestart ?? false
+      params[options.extraDataKey || DEFAULT_EXTRA_DATA_KEY] = {
+        enabled: true,
+        country: proxyInfo.country,
+        language,
+        timezone: proxyInfo.timezone,
+        longitude: coordinate?.longitude,
+        latitude: coordinate?.latitude,
+        isRestart: options.isRestart ?? false
+      }
+    } else {
+      params[options.extraDataKey || DEFAULT_EXTRA_DATA_KEY] = {
+        enabled: false,
+        isRestart: false
+      }
     }
   }
 

@@ -7,6 +7,7 @@ import type { Proxy } from '@shared/ipc/data.types'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import {
   createDefaultProxyForm,
+  resolveProxyEngineType,
   type ProxyFormModel,
   runCustomProxyCheck
 } from '@renderer/views/cloudPhone/services/proxyService'
@@ -87,6 +88,14 @@ const loadResources = async () => {
 
   try {
     await createProxy.load()
+    emit('update:form', {
+      ...props.form,
+      engineType: resolveProxyEngineType(
+        createProxy.proxyEngineVisible.value,
+        props.form.engineType,
+        createProxy.defaultProxyEngineType.value
+      )
+    })
   } catch (error) {
     loadError.value = getErrorMessage(error) || t('common.loadFailed')
     ElMessage.error(loadError.value)
@@ -270,6 +279,8 @@ watch(
         <ProxyFormFields
           :form="props.form"
           :proxy-list="createProxy.proxyList.value"
+          :proxy-groups="createProxy.proxyGroups.value"
+          :engine-visible="createProxy.proxyEngineVisible.value"
           :disabled="loadingResources"
           :test-result="createProxy.testResult.value"
           :checking="createProxy.checking.value"

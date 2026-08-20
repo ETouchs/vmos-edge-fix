@@ -19,6 +19,7 @@ import {
 } from '@shared/constant/flowEngine'
 import { decideFlowEngineInstallStrategy } from '@shared/utils/flowEngineVersion'
 import { logger } from '../../logger'
+import { formatHostForUrl } from '@shared/api/address'
 
 const SSH_PORT = 22
 const SSH_USER = 'root'
@@ -115,9 +116,12 @@ async function checkUpdate(payload: CheckUpdatePayload): Promise<CheckUpdateResu
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS)
   try {
-    const res = await fetch(`http://${payload.hostIp}:${FLOW_ENGINE_PORT}/health`, {
-      signal: controller.signal
-    })
+    const res = await fetch(
+      `http://${formatHostForUrl(payload.hostIp)}:${FLOW_ENGINE_PORT}/health`,
+      {
+        signal: controller.signal
+      }
+    )
     if (!res.ok) {
       return { strategy: 'install', bundled, error: `health returned HTTP ${res.status}` }
     }

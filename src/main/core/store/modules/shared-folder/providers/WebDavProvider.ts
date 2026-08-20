@@ -3,6 +3,7 @@ import { v2 as WebDAV } from 'webdav-server'
 import { logger } from '../../../../logger'
 import type { WebDavProvider as IWebDavProvider, WebDavProviderResult } from './types'
 import { WEBDAV_PORT } from '../constants'
+import { formatHostForUrl } from '@shared/api/address'
 
 const TAG = '[WebDav]'
 
@@ -72,7 +73,9 @@ export class WebDavProvider implements IWebDavProvider {
     })
 
     const lanAddress = await getLanIp()
-    const accessUrl = lanAddress ? `http://${lanAddress}:${WEBDAV_PORT}` : undefined
+    const accessUrl = lanAddress
+      ? `http://${formatHostForUrl(lanAddress)}:${WEBDAV_PORT}`
+      : undefined
     return { lanAddress, accessUrl }
   }
 

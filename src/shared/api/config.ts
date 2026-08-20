@@ -1,3 +1,5 @@
+import { formatHostForUrl } from './address'
+
 export const API_CONFIG = {
   SUCCESS_CODE: 200,
   // 默认端口
@@ -30,6 +32,8 @@ export const API_CONFIG = {
     START_DEVICE_BATCH: '/container_api/v1/run',
     // 获取实例截图
     GET_SCREENSHOT: '/container_api/v1/screenshots',
+    // 获取实例 ROM 就绪状态
+    GET_ROM_STATUS: '/container_api/v1/rom_status',
     // CBS版本更新
     UPDATE_CBS: '/v1/update_cbs',
     // 内核版本更新
@@ -152,5 +156,5 @@ export function buildApiUrl(
   path: string,
   port: number = API_CONFIG.DEFAULT_PORT
 ): string {
-  return `http://${ip}:${port}${path?.trim()}`
+  return `http://${formatHostForUrl(ip)}:${port}${path?.trim()}`
 }

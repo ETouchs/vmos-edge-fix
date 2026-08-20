@@ -2,19 +2,22 @@
 import { computed, ref, type CSSProperties } from 'vue'
 import { ArrowRight, Connection } from '@element-plus/icons-vue'
 import { ElTable } from 'element-plus'
-import type { Device, Proxy } from '@shared/ipc/data.types'
+import type { Device, Group, Proxy } from '@shared/ipc/data.types'
 import { useI18n } from 'vue-i18n'
+import ProxyCascader from '@renderer/components/proxyCascader/index.vue'
 
 const props = withDefaults(
   defineProps<{
     devices: Device[]
     proxyList: Proxy[]
+    proxyGroups?: Group[]
     modelValue: Record<string, string>
     disabled?: boolean
     checkingSet?: Set<string>
   }>(),
   {
     disabled: false,
+    proxyGroups: () => [],
     checkingSet: () => new Set()
   }
 )
@@ -128,22 +131,14 @@ defineExpose({})
     />
     <el-table-column :label="t('cloudPhone.batchProxySelectProxy')" min-width="220">
       <template #default="{ row }">
-        <el-select
+        <ProxyCascader
           :model-value="modelValue[row.db_id || '']"
-          filterable
+          :groups="proxyGroups"
+          :proxies="proxyList"
           :placeholder="t('cloudPhone.batchProxySelectProxy')"
           :disabled="disabled"
-          size="small"
-          style="width: 100%"
           @update:model-value="(val: string) => updateDeviceProxy(row.db_id || '', val)"
-        >
-          <el-option
-            v-for="item in proxyList"
-            :key="item.id"
-            :label="`${item.name}(${item.host}:${item.port})`"
-            :value="item.id"
-          />
-        </el-select>
+        />
       </template>
     </el-table-column>
     <el-table-column :label="t('common.action')" width="70" align="center">

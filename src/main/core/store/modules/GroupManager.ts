@@ -4,6 +4,7 @@ import { GroupDao } from '../../dao/GroupDao'
 import { BaseManager } from './BaseManager'
 import { HostManager } from './HostManager'
 import { DeviceManager } from './DeviceManager'
+import { ProxyManager } from './ProxyManager'
 import { DATA_EVENTS } from '@shared/ipc/data.types'
 import { logger } from '../../logger'
 
@@ -11,12 +12,14 @@ export class GroupManager extends BaseManager {
   private groupDao: GroupDao
   private hostManager: HostManager
   private deviceManager: DeviceManager
+  private proxyManager: ProxyManager
 
-  constructor(hostManager: HostManager, deviceManager: DeviceManager) {
+  constructor(hostManager: HostManager, deviceManager: DeviceManager, proxyManager: ProxyManager) {
     super()
     this.groupDao = new GroupDao(this.dbInstance)
     this.hostManager = hostManager
     this.deviceManager = deviceManager
+    this.proxyManager = proxyManager
   }
 
   public getGroups(): Group[] {
@@ -38,12 +41,16 @@ export class GroupManager extends BaseManager {
     }
   }
 
-  public addGroup(name: string, type: 'host' | 'device' = 'host'): Group {
+  public addGroup(name: string, type: 'host' | 'device' | 'proxy' = 'host'): Group {
     const startTime = Date.now()
-    logger.info(`[GroupManager] addGroup called: name=${name}, type=${type}`)
+    const normalizedName = this.validateGroupName(name)
+    logger.info(`[GroupManager] addGroup called: name=${normalizedName}, type=${type}`)
+    if (this.groupDao.findByNameAndType(normalizedName, type)) {
+      throw new Error('同类型分组名称不能重复')
+    }
     const newGroup: Group = {
       id: uuidv4(),
-      name,
+      name: normalizedName,
       type,
       sortIndex: 0,
       createTime: Date.now()
@@ -51,7 +58,7 @@ export class GroupManager extends BaseManager {
 
     try {
       this.dbInstance.transaction(() => {
-        newGroup.sortIndex = this.groupDao.count()
+        newGroup.sortIndex = this.groupDao.getNextSortIndex(type)
         this.groupDao.insert(newGroup)
       })
 
@@ -65,7 +72,7 @@ export class GroupManager extends BaseManager {
       logger.error('[GroupManager] addGroup failed:', {
         error,
         stack: error instanceof Error ? error.stack : undefined,
-        name
+        name: normalizedName
       })
       throw error
     }
@@ -76,6 +83,23 @@ export class GroupManager extends BaseManager {
     const { id, ...rest } = params
     logger.info(`[GroupManager] updateGroup called: id=${id}`, rest)
     try {
+      if (!id) {
+        throw new Error('分组 ID 不能为空')
+      }
+      const current = this.groupDao.getById(id)
+      if (!current) {
+        throw new Error(`Group not found: id=${id}`)
+      }
+      if (rest.type && rest.type !== current.type) {
+        throw new Error('不能修改分组类型')
+      }
+      if (rest.name !== undefined) {
+        rest.name = this.validateGroupName(rest.name)
+        const type = current.type || 'host'
+        if (this.groupDao.findByNameAndType(rest.name, type, id)) {
+          throw new Error('同类型分组名称不能重复')
+        }
+      }
       const updated = this.groupDao.update(id as string, rest)
       const duration = Date.now() - startTime
       if (!updated) {
@@ -98,12 +122,16 @@ export class GroupManager extends BaseManager {
   public deleteGroup(id: string) {
     const startTime = Date.now()
     logger.info(`[GroupManager] deleteGroup called: id=${id}`)
-    if (id === 'default' || id === 'device_default') {
+    if (id === 'default' || id === 'device_default' || id === 'proxy_default') {
       logger.warn('[GroupManager] deleteGroup rejected: cannot delete default group')
       throw new Error('默认分组不能删除')
     }
 
     try {
+      const group = this.groupDao.getById(id)
+      if (!group) {
+        throw new Error(`Group not found: id=${id}`)
+      }
       this.dbInstance.transaction(() => {
         // 1. 处理主机：移动到默认主机分组
         const hosts = this.hostManager.getHostsByGroupId(id)
@@ -125,6 +153,11 @@ export class GroupManager extends BaseManager {
           this.deviceManager.moveDevices(deviceIds, 'device_default')
         }
 
+        if (group.type === 'proxy') {
+          const moved = this.proxyManager.moveAllProxiesToGroup(id, 'proxy_default')
+          logger.info(`[GroupManager] deleteGroup: moving ${moved} proxies to proxy_default group`)
+        }
+
         this.groupDao.delete(id)
       })
 
@@ -139,5 +172,16 @@ export class GroupManager extends BaseManager {
       })
       throw error
     }
+  }
+
+  private validateGroupName(name: string): string {
+    const normalized = String(name || '').trim()
+    if (!normalized) {
+      throw new Error('分组名称不能为空')
+    }
+    if (normalized.length > 20) {
+      throw new Error('分组名称不能超过 20 个字符')
+    }
+    return normalized
   }
 }

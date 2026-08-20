@@ -159,8 +159,7 @@
 import { ref, computed } from 'vue'
 import { ipc } from '@renderer/core/ipc'
 import { DATA_EVENTS, type Group, type Host, type UDPDevice } from '@shared/ipc/data.types'
-import { API_CONFIG } from '@shared/api/config'
-import { request } from '@shared/api'
+import { API_CONFIG, buildApiUrl, isIpv6Address, normalizeHostAddress, request } from '@shared/api'
 import { ElForm, ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import RadarScan from '@renderer/components/radar/RadarScan.vue'
@@ -178,7 +177,6 @@ const groupId = ref('')
 
 // ===== 手动添加 =====
 const ipv4Reg = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
-const ipv6Reg = /^([\da-fA-F]{1,4}:){7}[\da-fA-F]{1,4}$/
 const domainRegex = /^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/
 
 const validateIPs = (_rule: any, value: string, callback: any) => {
@@ -189,7 +187,10 @@ const validateIPs = (_rule: any, value: string, callback: any) => {
     .filter(Boolean)
   if (ips.length === 0) return callback(new Error(t('cloudPhone.enterHostIp')))
   if (ips.length > 128) return callback(new Error(t('cloudPhone.maxHosts')))
-  const bad = ips.filter((ip) => !ipv4Reg.test(ip) && !ipv6Reg.test(ip) && !domainRegex.test(ip))
+  const bad = ips.filter((ip) => {
+    const address = normalizeHostAddress(ip)
+    return !ipv4Reg.test(address) && !isIpv6Address(address) && !domainRegex.test(address)
+  })
   if (bad.length > 0)
     return callback(new Error(t('cloudPhone.invalidIpFormat', { ips: bad.join(', ') })))
   callback()
@@ -241,7 +242,7 @@ const checkHeartbeatQueue = async (
     while (cursor < items.length) {
       const i = cursor++
       try {
-        const url = `http://${items[i].ip}:${API_CONFIG.DEFAULT_PORT}${API_CONFIG.PATHS.GET_HARDWARE_CFG}`
+        const url = buildApiUrl(items[i].ip, API_CONFIG.PATHS.GET_HARDWARE_CFG)
         const res = await request.get(url, null, { timeout: 3000 })
         results.push({
           ip: items[i].ip,
@@ -370,26 +371,19 @@ const handleClose = () => {
 const handleAddHost = () => {
   formRef.value?.validate(async (valid) => {
     if (!valid || loading.value) return
-    const raw = form.value.ips
+    // 域名必须原样保存，动态地址变化后后续请求才能重新经过 DNS 解析。
+    const addresses = form.value.ips
       .split(/[,\n]/)
-      .map((s) => s.trim())
+      .map((address) => normalizeHostAddress(address))
       .filter(Boolean)
-    const resolved: { ip: string }[] = []
-    for (const addr of raw) {
-      if (ipv4Reg.test(addr) || ipv6Reg.test(addr)) {
-        resolved.push({ ip: addr })
-      } else {
-        try {
-          const r = await ipc.invoke<string>(DATA_EVENTS.RESOLVE_DOMAIN, addr)
-          if (r.success && r.data) resolved.push({ ip: r.data })
-        } catch {}
-      }
-    }
-    if (!resolved.length) {
+    if (!addresses.length) {
       ElMessage.warning(t('cloudPhone.enterValidHostAddress'))
       return
     }
-    await addHostsWithCheck(resolved, (v) => (loading.value = v))
+    await addHostsWithCheck(
+      addresses.map((ip) => ({ ip })),
+      (value) => (loading.value = value)
+    )
   })
 }
 

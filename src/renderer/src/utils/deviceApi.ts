@@ -1,9 +1,10 @@
 import type { Device } from '@shared/ipc/data.types'
+import { formatHostForUrl } from '@shared/api/address'
 
 const DEVICE_SERVICE_PORT = 18185
 const CONTROL_SERVICE_PORT = 18182
 
-export type DeviceApiNamespace = 'ai' | 'ai_agent' | 'accessibility' | 'package'
+export type DeviceApiNamespace = 'ai' | 'ai_agent' | 'accessibility' | 'package' | 'system'
 
 export interface DeviceApiTarget {
   cacheKey: string
@@ -69,6 +70,8 @@ function getNamespaceSegment(namespace: DeviceApiNamespace): string {
       return 'accessibility'
     case 'package':
       return 'package'
+    case 'system':
+      return 'system'
   }
 }
 
@@ -76,11 +79,13 @@ function buildBaseCandidates(target: DeviceApiTarget, namespace: DeviceApiNamesp
   const segment = getNamespaceSegment(namespace)
 
   if (target.mode === 'direct') {
-    return [`http://${target.deviceIp}:${DEVICE_SERVICE_PORT}/api/${segment}`]
+    return [
+      `http://${formatHostForUrl(target.deviceIp || '')}:${DEVICE_SERVICE_PORT}/api/${segment}`
+    ]
   }
 
   return [
-    `http://${target.hostIp}:${CONTROL_SERVICE_PORT}/android_api/v2/${target.deviceId}/${segment}`
+    `http://${formatHostForUrl(target.hostIp || '')}:${CONTROL_SERVICE_PORT}/android_api/v2/${target.deviceId}/${segment}`
   ]
 }
 
@@ -113,12 +118,13 @@ export function isLikelyRouteError(error: unknown): boolean {
 
 async function fetchJson<T = unknown>(
   url: string,
-  options: { method?: string; body?: Record<string, unknown> } = {}
+  options: { method?: string; body?: Record<string, unknown>; signal?: AbortSignal } = {}
 ): Promise<T> {
-  const { method = 'POST', body } = options
+  const { method = 'POST', body, signal } = options
   const init: RequestInit = {
     method,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json' },
+    signal
   }
   if (body && method !== 'GET') {
     init.body = JSON.stringify(body)
@@ -153,8 +159,12 @@ async function fetchJson<T = unknown>(
   return raw.data as T
 }
 
-async function postJson<T = unknown>(url: string, body: Record<string, unknown> = {}): Promise<T> {
-  return fetchJson<T>(url, { method: 'POST', body })
+async function postJson<T = unknown>(
+  url: string,
+  body: Record<string, unknown> = {},
+  signal?: AbortSignal
+): Promise<T> {
+  return fetchJson<T>(url, { method: 'POST', body, signal })
 }
 
 async function getJson<T = unknown>(url: string): Promise<T> {
@@ -165,7 +175,8 @@ export async function postDeviceModuleJson<T = unknown>(
   targetInput: DeviceApiTargetInput,
   namespace: DeviceApiNamespace,
   path: string,
-  body: Record<string, unknown> = {}
+  body: Record<string, unknown> = {},
+  options: { signal?: AbortSignal } = {}
 ): Promise<T> {
   const target = normalizeTarget(targetInput)
   if (!target) {
@@ -177,7 +188,7 @@ export async function postDeviceModuleJson<T = unknown>(
 
   if (cachedBase) {
     try {
-      return await postJson<T>(joinUrl(cachedBase, path), body)
+      return await postJson<T>(joinUrl(cachedBase, path), body, options.signal)
     } catch (error) {
       if (!isLikelyRouteError(error)) throw error
       resolvedBaseCache.delete(cacheKey)
@@ -189,7 +200,7 @@ export async function postDeviceModuleJson<T = unknown>(
 
   for (const base of bases) {
     try {
-      const data = await postJson<T>(joinUrl(base, path), body)
+      const data = await postJson<T>(joinUrl(base, path), body, options.signal)
       resolvedBaseCache.set(cacheKey, base)
       return data
     } catch (error) {

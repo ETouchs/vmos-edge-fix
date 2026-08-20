@@ -1,0 +1,9 @@
+dashscope>=1.22.2
+certifi>=2024.2.2
+onnxruntime>=1.16.0
+openai>=1.0.0
+opencv-python>=4.8.0
+Pillow>=10.0.0
+PyYAML>=6.0
+rapidocr>=3.0.0
+socksio>=1.0.0

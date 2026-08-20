@@ -1,7 +1,7 @@
 {
   "name": "vmos-edge-desktop",
-  "productName": "VMOS Edge",
-  "version": "2.2.5",
+  "productName": "VMOS Edge Fix",
+  "version": "2.2.5-fix-1",
   "description": "VMOS Edge Desktop",
   "main": "./out/main/index.js",
   "author": "VMOS Edge",
@@ -15,12 +15,16 @@
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
+    "build:scenes": "node scripts/build-scenes.cjs",
+    "clean:dist": "node scripts/clean-dist.cjs",
+    "build:pack": "npm run clean:dist && npm run build:scenes && npm run build",
     "postinstall": "electron-builder install-app-deps",
-    "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
-    "build:linux": "npm run build && electron-builder --linux",
-    "build:mac:intel": "npm run build && electron-builder --mac --x64",
-    "build:mac:arm": "npm run build && electron-builder --mac --arm64"
+    "build:unpack": "npm run build:pack && electron-builder --dir",
+    "build:win": "npm run build:pack && electron-builder --win",
+    "build:win:mac": "node scripts/build-win.cjs",
+    "build:linux": "npm run build:pack && electron-builder --linux",
+    "build:mac:intel": "npm run build:pack && electron-builder --mac --x64",
+    "build:mac:arm": "npm run build:pack && electron-builder --mac --arm64"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
@@ -42,7 +46,9 @@
     "https-proxy-agent": "^7.0.6",
     "ip": "^2.0.1",
     "ip-num": "^1.5.2",
+    "js-yaml": "^4.1.1",
     "jsoneditor": "^10.4.2",
+    "lodash-es": "4.17.23",
     "markdown-it": "^14.1.0",
     "moment": "^2.30.1",
     "monaco-editor": "^0.55.1",
@@ -61,7 +67,8 @@
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0",
     "xlsx": "^0.18.5",
-    "yaml": "^2.8.3"
+    "yaml": "^2.8.3",
+    "yauzl": "2.10.0"
   },
   "devDependencies": {
     "@electron-toolkit/eslint-config-prettier": "3.0.0",
@@ -75,6 +82,7 @@
     "@types/ssh2": "^1.15.5",
     "@types/three": "^0.182.0",
     "@types/ws": "^8.18.1",
+    "@types/yauzl": "^2.10.3",
     "@vitejs/plugin-vue": "^6.0.1",
     "@vitejs/plugin-vue-jsx": "^5.1.2",
     "electron": "^38.8.6",
@@ -82,6 +90,7 @@
     "electron-vite": "^4.0.1",
     "eslint": "^9.36.0",
     "eslint-plugin-vue": "^10.4.0",
+    "prettier": "^3.6.2",
     "sass": "^1.94.2",
     "typescript": "^5.9.2",
     "vite": "^7.1.6",

@@ -49,7 +49,7 @@
 
     <el-form-item :label="t('proxy.pluginOpts')" prop="ss.plugin-opts">
       <el-input
-        v-model.trim="modelValue['plugin-opts']"
+        v-model.trim="pluginOptsText"
         type="textarea"
         :rows="4"
         maxlength="500"
@@ -62,10 +62,20 @@
 <script setup lang="ts">
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { ElMessage } from 'element-plus'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
 const modelValue = defineModel<IProxyShadowsocksConfig>({ required: true })
+const pluginOptsText = computed<string>({
+  get: () => {
+    const value = modelValue.value['plugin-opts']
+    return typeof value === 'string' ? value : value ? JSON.stringify(value) : ''
+  },
+  set: (value) => {
+    modelValue.value['plugin-opts'] = value as unknown as (typeof modelValue.value)['plugin-opts']
+  }
+})
 
 /**
  * 解析 SS 链接并填充到表单（供外部调用）

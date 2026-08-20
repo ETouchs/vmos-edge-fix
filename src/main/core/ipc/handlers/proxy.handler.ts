@@ -1,12 +1,31 @@
 import * as fs from 'node:fs'
 import { dialog } from 'electron'
 import { handle } from '../IpcBus'
-import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
-import type { ProxyExportItem } from '@shared/ipc/proxy.types'
+import {
+  PROXY_EVENTS,
+  type ProxyBatchCheckResult,
+  type ProxyBindingReconcileResult,
+  type ProxyExportItem
+} from '@shared/ipc/proxy.types'
 import { logger } from '../../logger'
-import { proxyManager } from '../../store/managers'
-import type { Proxy } from '@shared/ipc/data.types'
+import { configManager, proxyManager, proxyUsageManager } from '../../store/managers'
+import type { Device, Proxy, ProxyDeviceBinding, ProxyTestHistory } from '@shared/ipc/data.types'
 import { isAxiosError } from '@shared/api/request'
+import { SQLiteDB } from '../../db/SQLiteDB'
+import { ProxyBatchTestService } from '../../store/modules/ProxyBatchTestService'
+
+let batchTestService: ProxyBatchTestService | undefined
+
+function getBatchTestService(): ProxyBatchTestService {
+  if (!batchTestService) {
+    batchTestService = new ProxyBatchTestService(
+      proxyManager,
+      configManager,
+      SQLiteDB.getInstance()
+    )
+  }
+  return batchTestService
+}
 
 /**
  * 处理错误，只返回错误信息，不打印日志（日志已在 manager 层打印）
@@ -39,7 +58,7 @@ export function registerProxyHandlers() {
   handle<void, Proxy[]>(PROXY_EVENTS.GET_PROXIES, async () => {
     logger.debug('[ProxyHandler] GET_PROXIES request')
     try {
-      const proxies = proxyManager.getProxies()
+      const proxies = proxyUsageManager.attachSummaries(proxyManager.getProxies())
       logger.info(`[ProxyHandler] GET_PROXIES success: count=${proxies.length}`)
       return {
         success: true,
@@ -51,19 +70,22 @@ export function registerProxyHandlers() {
   })
 
   // 查询代理
-  handle<{ name?: string; host?: string }, Proxy[]>(PROXY_EVENTS.QUERY_PROXIES, async (options) => {
-    logger.debug('[ProxyHandler] QUERY_PROXIES request:', options)
-    try {
-      const proxies = proxyManager.queryProxies(options)
-      logger.info(`[ProxyHandler] QUERY_PROXIES success: count=${proxies.length}`)
-      return {
-        success: true,
-        data: proxies
+  handle<{ name?: string; host?: string; groupId?: string }, Proxy[]>(
+    PROXY_EVENTS.QUERY_PROXIES,
+    async (options) => {
+      logger.debug('[ProxyHandler] QUERY_PROXIES request:', options)
+      try {
+        const proxies = proxyUsageManager.attachSummaries(proxyManager.queryProxies(options))
+        logger.info(`[ProxyHandler] QUERY_PROXIES success: count=${proxies.length}`)
+        return {
+          success: true,
+          data: proxies
+        }
+      } catch (error) {
+        return handleError(error)
       }
-    } catch (error) {
-      return handleError(error)
     }
-  })
+  )
 
   // 根据ID获取代理
   handle<string, Proxy | undefined>(PROXY_EVENTS.GET_PROXY_BY_ID, async (id) => {
@@ -81,14 +103,20 @@ export function registerProxyHandlers() {
   })
 
   // 添加代理
-  handle<Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>, void>(
+  handle<Omit<Proxy, 'id' | 'createTime' | 'lastCheckStatus'>, Proxy>(
     PROXY_EVENTS.ADD_PROXY,
     async (proxy) => {
-      logger.info('[ProxyHandler] ADD_PROXY request:', proxy)
+      logger.info('[ProxyHandler] ADD_PROXY request', {
+        name: proxy.name,
+        protocol: proxy.protocol,
+        host: proxy.host,
+        port: proxy.port,
+        groupId: proxy.groupId
+      })
       try {
-        await proxyManager.addProxy(proxy)
+        const addedProxy = await proxyManager.addProxy(proxy)
         logger.info('[ProxyHandler] ADD_PROXY success')
-        return { success: true }
+        return { success: true, data: addedProxy }
       } catch (error) {
         return handleError(error)
       }
@@ -110,6 +138,17 @@ export function registerProxyHandlers() {
     }
   })
 
+  handle<{ proxyIds: string[]; groupId: string }, { moved: number }>(
+    PROXY_EVENTS.BATCH_MOVE_PROXIES,
+    async ({ proxyIds, groupId }) => {
+      try {
+        return { success: true, data: proxyManager.batchMoveProxies(proxyIds, groupId) }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
   // 更新代理
   handle<
     {
@@ -119,7 +158,15 @@ export function registerProxyHandlers() {
     },
     void
   >(PROXY_EVENTS.UPDATE_PROXY, async ({ id, isCheck, updates }) => {
-    logger.info(`[ProxyHandler] UPDATE_PROXY request: id=${id}`, updates)
+    logger.info('[ProxyHandler] UPDATE_PROXY request', {
+      id,
+      name: updates.name,
+      protocol: updates.protocol,
+      host: updates.host,
+      port: updates.port,
+      groupId: updates.groupId,
+      isCheck
+    })
     try {
       await proxyManager.updateProxy(id, isCheck, updates)
       logger.info('[ProxyHandler] UPDATE_PROXY success')
@@ -141,6 +188,54 @@ export function registerProxyHandlers() {
     }
   })
 
+  handle<{ proxyId: string; device: Device }, void>(
+    PROXY_EVENTS.BIND_DEVICE,
+    async ({ proxyId, device }) => {
+      try {
+        proxyUsageManager.bindDevice(proxyId, device)
+        return { success: true }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ device: Device; status?: 'closed' | 'replaced' }, void>(
+    PROXY_EVENTS.UNBIND_DEVICE,
+    async ({ device, status }) => {
+      try {
+        proxyUsageManager.unbindDevice(device, status || 'closed')
+        return { success: true }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<string, ProxyDeviceBinding[]>(PROXY_EVENTS.GET_USAGE_DETAIL, async (proxyId) => {
+    try {
+      return { success: true, data: proxyUsageManager.getUsageDetail(proxyId) }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
+  handle<Device, Proxy[]>(PROXY_EVENTS.GET_ACTIVE_PROXIES_FOR_DEVICE, async (device) => {
+    try {
+      return { success: true, data: proxyUsageManager.getActiveProxiesForDevice(device) }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
+  handle<void, ProxyBindingReconcileResult>(PROXY_EVENTS.RECONCILE_BINDINGS, async () => {
+    try {
+      return { success: true, data: await proxyUsageManager.reconcileBindings() }
+    } catch (error) {
+      return handleError(error)
+    }
+  })
+
   // 检查代理有效性
   handle<Proxy | Proxy[], { success: boolean; error?: string }>(
     PROXY_EVENTS.CHECK_PROXY,
@@ -157,6 +252,29 @@ export function registerProxyHandlers() {
           success: true,
           data: result
         }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ taskId: string; proxyIds: string[] }, ProxyBatchCheckResult>(
+    PROXY_EVENTS.BATCH_CHECK_PROXY,
+    async ({ taskId, proxyIds }) => {
+      logger.info(`[ProxyHandler] BATCH_CHECK_PROXY request: count=${proxyIds.length}`)
+      try {
+        return { success: true, data: await getBatchTestService().run(taskId, proxyIds) }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ proxyId: string; limit?: number }, ProxyTestHistory[]>(
+    PROXY_EVENTS.GET_CHECK_HISTORY,
+    async ({ proxyId, limit }) => {
+      try {
+        return { success: true, data: getBatchTestService().getHistory(proxyId, limit) }
       } catch (error) {
         return handleError(error)
       }

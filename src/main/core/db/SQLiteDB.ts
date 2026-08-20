@@ -350,7 +350,39 @@ export class SQLiteDB {
       12: () => {},
 
       // v13: frp_config 增加 proxy_bind_local 字段
-      13: () => {}
+      13: () => {},
+
+      // v14: 合并 Fix 代理分组、检测历史、绑定与自定义场景表。
+      // 旧 Fix 数据库也使用过 v9-v11，因此所有操作必须幂等并在官方迁移之后统一补齐。
+      14: () => {
+        this.ensureTablesExist()
+        this.syncAllTableSchemas()
+        this.ensureDefaultProxyGroup()
+        this.db
+          .prepare(
+            "UPDATE proxies SET groupId = 'proxy_default' WHERE groupId IS NULL OR groupId = ''"
+          )
+          .run()
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)')
+
+        const key = 'navigation.defaultVisibleMenus'
+        const row = this.db.prepare('SELECT value FROM configs WHERE key = ?').get(key) as
+          | { value?: string }
+          | undefined
+        if (row?.value) {
+          try {
+            const menus = JSON.parse(row.value)
+            if (Array.isArray(menus) && !menus.includes('customScenes')) {
+              menus.push('customScenes')
+              this.db
+                .prepare('UPDATE configs SET value = ? WHERE key = ?')
+                .run(JSON.stringify(menus), key)
+            }
+          } catch (error) {
+            logger.warn('[SQLiteDB] 忽略无法解析的旧顶部菜单配置', { error })
+          }
+        }
+      }
     }
 
     // 按顺序执行迁移，无迁移函数时也推进版本号
@@ -446,12 +478,35 @@ export class SQLiteDB {
           .run('device_default', defaultGroupName, 'device', 0, Date.now())
       }
 
+      this.ensureDefaultProxyGroup()
+
       // 强制修正默认分组类型（确保旧数据迁移后类型正确）
       this.db.prepare("UPDATE groups SET type = 'host' WHERE id = 'default'").run()
       this.db.prepare("UPDATE groups SET type = 'device' WHERE id = 'device_default'").run()
+      this.db.prepare("UPDATE groups SET type = 'proxy' WHERE id = 'proxy_default'").run()
+      this.db
+        .prepare(
+          "UPDATE proxies SET groupId = 'proxy_default' WHERE groupId IS NULL OR groupId = ''"
+        )
+        .run()
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)')
     } catch (error) {
       logger.error('[SQLiteDB] initDefaults failed:', error)
     }
+  }
+
+  /** 确保代理类型的内置默认分组存在；该分组不可由业务层删除。 */
+  private ensureDefaultProxyGroup() {
+    const result = this.db
+      .prepare('SELECT count(*) as count FROM groups WHERE id = ?')
+      .get('proxy_default') as { count: number }
+    if (result.count > 0) return
+
+    const language = app.getLocale()
+    const defaultGroupName = language.indexOf('zh') !== -1 ? '默认分组' : 'Default Group'
+    this.db
+      .prepare('INSERT INTO groups (id, name, type, sortIndex, createTime) VALUES (?, ?, ?, ?, ?)')
+      .run('proxy_default', defaultGroupName, 'proxy', 0, Date.now())
   }
 
   /**

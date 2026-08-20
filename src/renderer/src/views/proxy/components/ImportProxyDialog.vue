@@ -81,6 +81,9 @@
           <div class="help-item">
             <code>socks5://host:port</code>
           </div>
+          <div class="help-item">
+            <code>host:port:username:password</code>
+          </div>
           <div class="help-note" style="padding-left: 12px; margin-top: 4px">
             {{ t('proxy.socks5Note') }}
           </div>
@@ -289,10 +292,12 @@ import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import * as XLSX from 'xlsx'
 import { parseUri } from '@vmosedge/proxy-sdk/parser'
 import { useI18n } from 'vue-i18n'
+import { normalizeProxyImportLine } from '../utils/proxyImportNormalizer'
 
 const { t } = useI18n()
 
 const visible = ref(false)
+const targetGroupId = ref('proxy_default')
 const activeTab = ref('file')
 const importing = ref(false)
 const parsing = ref(false)
@@ -311,7 +316,8 @@ const emit = defineEmits<{
   success: [data: { count: number }]
 }>()
 
-const init = () => {
+const init = (groupId: string = 'proxy_default') => {
+  targetGroupId.value = groupId
   visible.value = true
   reset()
 }
@@ -368,7 +374,7 @@ const parseLines = (lines: string[]) => {
   for (const line of lines) {
     if (!line || !line.trim()) continue
     try {
-      const raw = line.trim()
+      const raw = normalizeProxyImportLine(line)
       const config = parseUri(raw)
       const payload = {
         ...convertConfigToPayload(config),
@@ -576,7 +582,8 @@ const handleConfirm = async () => {
         const raw = toRaw(p)
         return {
           name: raw.name,
-          ...raw.payload
+          ...raw.payload,
+          groupId: targetGroupId.value
         }
       })
     )
