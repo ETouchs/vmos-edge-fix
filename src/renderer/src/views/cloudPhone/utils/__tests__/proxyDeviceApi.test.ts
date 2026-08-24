@@ -470,6 +470,40 @@ describe('proxyDeviceApi', () => {
     )
   })
 
+  test('forces isRestart to false on the final proxy_set after the client already restarted', async () => {
+    apiMocks.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/container_api/v1/rom_status/EDGE001')) return { code: 200 }
+      return { code: 200 }
+    })
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/container_api/v1/get_db')) {
+        return { data: { list: [{ db_id: device.db_id, state: 'running' }] } }
+      }
+      return { code: 200 }
+    })
+
+    const params = {
+      engineType: 1,
+      extraData: { enabled: true, isRestart: true, country: 'US' }
+    }
+
+    await restartAndReapplyDeviceProxy({
+      device,
+      params,
+      restart: async () => ({ state: 'rebooting' })
+    })
+
+    const setCall = apiMocks.post.mock.calls.find((call: unknown[]) =>
+      (call[0] as string).endsWith('/android_api/v1/proxy_set/EDGE001')
+    )
+    expect(setCall?.[1]).toEqual({
+      engineType: 1,
+      extraData: { enabled: true, isRestart: false, country: 'US' }
+    })
+    // The caller's params object must not be mutated so it can be reused elsewhere.
+    expect(params.extraData.isRestart).toBe(true)
+  })
+
   test('does not accept the stale running state before a reboot transition', async () => {
     const states = ['running', 'starting', 'running']
     apiMocks.post.mockImplementation(async (url: string) => {

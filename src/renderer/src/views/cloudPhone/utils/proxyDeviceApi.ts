@@ -645,7 +645,13 @@ export const restartAndReapplyDeviceProxy = async ({
     })
     onPhase?.('waiting_rom')
     await waitForRomReady(device, signal)
-    const response = await replaceDeviceProxy(device, params, signal, onPhase)
+    // 客户端已经主动完成一次重启，最终下发必须固定 isRestart=false，
+    // 否则会用同一个 params 引用把“需要重启”再次告诉 CBS，触发第二次重启。
+    const finalParams =
+      params.extraData && typeof params.extraData === 'object' && !Array.isArray(params.extraData)
+        ? { ...params, extraData: { ...params.extraData, isRestart: false } }
+        : params
+    const response = await replaceDeviceProxy(device, finalParams, signal, onPhase)
     logProxyOperation('info', 'proxy_restart_reapply_succeeded', {
       ...getDeviceLogContext(device),
       durationMs: durationSince(startedAt)

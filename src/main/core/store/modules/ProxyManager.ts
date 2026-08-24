@@ -2,6 +2,7 @@ import { BaseManager } from './BaseManager'
 import { logger } from '../../logger'
 import { ProxyDao } from '../../dao/ProxyDao'
 import { GroupDao } from '../../dao/GroupDao'
+import { ProxyTestHistoryDao } from '../../dao/ProxyTestHistoryDao'
 import { Proxy } from '@shared/ipc/data.types'
 import { v4 as uuidv4 } from 'uuid'
 import { configManager } from '../managers'
@@ -15,11 +16,13 @@ import { getProxyCheckWorkerManager } from '../../workers/ProxyCheckWorkerManage
 export class ProxyManager extends BaseManager {
   private proxyDao: ProxyDao
   private groupDao: GroupDao
+  private historyDao: ProxyTestHistoryDao
 
   constructor() {
     super()
     this.proxyDao = new ProxyDao(this.dbInstance)
     this.groupDao = new GroupDao(this.dbInstance)
+    this.historyDao = new ProxyTestHistoryDao(this.dbInstance)
   }
 
   /**
@@ -301,7 +304,11 @@ export class ProxyManager extends BaseManager {
         throw new Error('Invalid input: id is required')
       }
 
-      const deleted = this.proxyDao.deleteProxy(id)
+      const deleted = this.dbInstance.transaction(() => {
+        const removed = this.proxyDao.deleteProxy(id)
+        if (removed) this.historyDao.deleteByProxyId(id)
+        return removed
+      })
       const duration = Date.now() - startTime
       if (!deleted) {
         logger.warn(`[ProxyManager] deleteProxy not found: id=${id}, duration=${duration}ms`)

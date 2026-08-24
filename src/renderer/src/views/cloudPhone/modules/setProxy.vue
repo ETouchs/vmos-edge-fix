@@ -133,9 +133,26 @@
           () => {
             testResult = null
             proxyForm.ipSimulatorDisabled = false
+            autoRestartOnCountryChange = false
           }
         "
-      />
+      >
+        <template #ip-simulator-extra>
+          <div v-if="showRestartSwitch" class="ip-simulator-secondary">
+            <el-form-item label-position="left" class="switch-item compact-form-item">
+              <template #label>
+                <div class="label-row">
+                  {{ t('cloudPhone.batchProxyIsStart') }}&nbsp;
+                  <el-tooltip :content="t('cloudPhone.batchProxyIsStartTip')" placement="top">
+                    <el-icon class="label-tip-icon" :size="16"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </div>
+              </template>
+              <el-switch v-model="autoRestartOnCountryChange" :disabled="loading || checking" />
+            </el-form-item>
+          </div>
+        </template>
+      </ProxyFormFields>
     </el-form>
     <template #footer>
       <div class="dialog-footer">
@@ -189,7 +206,7 @@
 </template>
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { Connection } from '@element-plus/icons-vue'
+import { Connection, QuestionFilled } from '@element-plus/icons-vue'
 import { ipc } from '@renderer/core/ipc'
 import { PROXY_EVENTS } from '@shared/ipc/proxy.types'
 import { type Device, type Group, type Proxy } from '@shared/ipc/data.types'
@@ -244,6 +261,9 @@ const checkStrategy = ref<string>('default')
 const proxyMode = ref<'select' | 'custom'>('select')
 const customProxyForm = ref<CustomProxyFormModel>(createDefaultCustomProxyForm())
 const customProxyInfo = ref<Record<string, any> | null>(null)
+// 库代理换国家后是否自动重启，默认关闭：与批量设置的“是否重启”开关语义一致，
+// 用户提前自己决定，不再像官方那样每次弹确认框。
+const autoRestartOnCountryChange = ref(false)
 const matchProxyName = (
   host: string,
   port: string | number,
@@ -271,6 +291,18 @@ const proxyInfo = computed(() => {
   return proxy
 })
 
+const hasExitInfo = computed(() =>
+  Boolean(
+    proxyInfo.value &&
+      (proxyInfo.value.ip || proxyInfo.value.country || proxyInfo.value.timezone ||
+        proxyInfo.value.loc)
+  )
+)
+const ipSimulatorEffective = computed(
+  () => proxyForm.value.ipSimulatorDisabled && hasExitInfo.value
+)
+const showRestartSwitch = computed(() => proxyMode.value === 'select' && ipSimulatorEffective.value)
+
 const rules = computed(() => ({
   // engineType: [{ required: true, message: t('cloudPhone.engineType'), trigger: 'change' }],
   id: [{ required: true, message: t('cloudPhone.selectProxyPlaceholder'), trigger: 'change' }],
@@ -294,6 +326,7 @@ const handleClose = () => {
   proxyMode.value = 'select'
   customProxyForm.value = createDefaultCustomProxyForm()
   customProxyInfo.value = null
+  autoRestartOnCountryChange.value = false
 }
 const handleProxyLinkClick = () => {
   visible.value = false
@@ -421,6 +454,17 @@ const compareProxyInfo = (data: any) => {
   }
 }
 
+/**
+ * proxy_set 失败原因不止引擎不支持一种，CBS 也没有可靠区分的错误码/文案，
+ * 因此采用通用兜底：只要引擎选择器当前是隐藏的，失败后就临时显示出来，
+ * 让用户可以自行尝试切换引擎重试，而不是被隐藏的选择器卡死在同一个引擎上。
+ */
+const revealEngineSelectorOnFailure = () => {
+  if (proxyEngineVisible.value) return
+  proxyEngineVisible.value = true
+  ElMessage.warning(t('cloudPhone.proxyEngineFallbackHint'))
+}
+
 const handleSave = () => {
   formRef.value?.validate().then(async (valid) => {
     if (valid) {
@@ -447,27 +491,34 @@ const handleSave = () => {
             proxyList.value
           )
 
-          let savedProxyId: string | undefined
-          try {
-            const saveResult = await saveCustomProxy(customProxyForm.value, parsed)
-            savedProxyId = (saveResult.data as Proxy | undefined)?.id
-            if (!saveResult.success) ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
-          } catch {
-            ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
-          }
-
           await applyCustomProxyToDeviceRobust({
             device: currentDevice.value as Device,
             params,
             restartRequired: proxyForm.value.ipSimulatorDisabled,
             restartFailedMessage: t('cloudPhone.restartFailed'),
-            proxyId: savedProxyId
+            transferAgentId: proxyForm.value.isTransferAgent
+              ? proxyForm.value.transferAgentId
+              : undefined,
+            onApplied: async () => {
+              try {
+                const saveResult = await saveCustomProxy(customProxyForm.value, parsed)
+                if (!saveResult.success) {
+                  ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+                  return undefined
+                }
+                return (saveResult.data as Proxy | undefined)?.id
+              } catch {
+                ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+                return undefined
+              }
+            }
           })
 
           ElMessage.success(t('common.operationSuccess'))
           visible.value = false
         } catch (error: any) {
           ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
+          revealEngineSelectorOnFailure()
         } finally {
           loading.value = false
         }
@@ -490,13 +541,14 @@ const handleSave = () => {
           successMessage: t('common.operationSuccess'),
           restartMessage: t('common.operationSuccess'),
           restartFailedMessage: t('cloudPhone.restartFailed'),
-          autoRestartOnCountryChange: true
+          autoRestartOnCountryChange: autoRestartOnCountryChange.value
         })
 
         ElMessage.success(result.message)
         visible.value = false
       } catch (error: any) {
         ElMessage.error(getErrorMessage(error) || t('common.operationFailed'))
+        revealEngineSelectorOnFailure()
       } finally {
         loading.value = false
       }
@@ -564,6 +616,49 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.ip-simulator-secondary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-bg-color);
+}
+
+.compact-form-item {
+  margin-bottom: 0;
+}
+
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.label-tip-icon {
+  cursor: help;
+  color: var(--el-text-color-secondary);
+}
+
+.switch-item {
+  :deep(.el-form-item__label) {
+    padding-bottom: 0;
+    color: var(--el-text-color-primary);
+    font-weight: 500;
+
+    &::before {
+      display: none !important;
+    }
+  }
+
+  :deep(.el-form-item__content) {
+    min-height: 32px;
+    justify-content: flex-start;
+  }
 }
 
 .dialog-footer {

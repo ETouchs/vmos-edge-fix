@@ -63,7 +63,7 @@ describe('restoreProxyAfterDeviceStart', () => {
         parseConfigFailedMessage: 'parse failed',
         onPhase: (phase) => phases.push(phase)
       })
-    ).resolves.toEqual({ status: 'restored' })
+    ).resolves.toEqual({ status: 'restored', chain: { exitProxy: proxy } })
 
     expect(proxyApiMocks.waitForDeviceRunning).toHaveBeenCalledWith(device, undefined, {
       transitionObserved: true

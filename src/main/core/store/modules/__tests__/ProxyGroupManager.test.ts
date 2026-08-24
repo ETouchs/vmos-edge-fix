@@ -60,6 +60,19 @@ class FakeProxyDao {
     })
     return moved
   }
+
+  deleteProxy(id: string): boolean {
+    return this.records.delete(id)
+  }
+}
+
+class FakeHistoryDao {
+  readonly deletedProxyIds: string[] = []
+
+  deleteByProxyId(proxyId: string): number {
+    this.deletedProxyIds.push(proxyId)
+    return 0
+  }
 }
 
 class FakeGroupDao {
@@ -166,6 +179,39 @@ describe('ProxyManager.batchMoveProxies', () => {
       'Proxy not found: id=missing'
     )
     expect(proxyDao.records.get('p1')?.groupId).toBe('proxy_default')
+  })
+})
+
+describe('ProxyManager.deleteProxy (CR-007)', () => {
+  let manager: InstanceType<typeof ProxyManager>
+  let proxyDao: FakeProxyDao
+  let historyDao: FakeHistoryDao
+
+  beforeEach(() => {
+    manager = Object.create(ProxyManager.prototype) as InstanceType<typeof ProxyManager>
+    proxyDao = new FakeProxyDao()
+    historyDao = new FakeHistoryDao()
+    ;(manager as unknown as { proxyDao: FakeProxyDao }).proxyDao = proxyDao
+    ;(manager as unknown as { historyDao: FakeHistoryDao }).historyDao = historyDao
+    ;(manager as unknown as { dbInstance: { transaction<T>(callback: () => T): T } }).dbInstance = {
+      transaction<T>(callback: () => T): T {
+        return callback()
+      }
+    }
+  })
+
+  test('deletes the proxy and its test history together', () => {
+    proxyDao.records.set('p1', createProxy('p1'))
+
+    manager.deleteProxy('p1')
+
+    expect(proxyDao.records.has('p1')).toBe(false)
+    expect(historyDao.deletedProxyIds).toEqual(['p1'])
+  })
+
+  test('does not touch history when the proxy does not exist', () => {
+    expect(() => manager.deleteProxy('missing')).toThrow('Proxy not found: id=missing')
+    expect(historyDao.deletedProxyIds).toEqual([])
   })
 })
 

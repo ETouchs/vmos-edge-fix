@@ -6,6 +6,7 @@ import {
   resolveLocalProxyChainForSnapshot,
   waitForDeviceRunning,
   waitForRomReady,
+  type LocalProxyChain,
   type ProxyOperationPhase
 } from './proxyDeviceApi'
 import { retryProxyDeviceOperation } from './proxyOperationRetry'
@@ -17,7 +18,7 @@ export type StartProxyRecoveryPhase =
   | Extract<ProxyOperationPhase, 'closing_proxy' | 'setting_proxy' | 'waiting_service'>
 
 export type StartProxyRecoveryResult =
-  | { status: 'restored' }
+  | { status: 'restored'; chain: LocalProxyChain }
   | { status: 'skipped' }
   | { status: 'proxy_not_found' }
   | { status: 'proxy_ambiguous'; proxies: Proxy[] }
@@ -93,5 +94,5 @@ export const restoreProxyAfterDeviceStart = async ({
     }
   })
 
-  return { status: 'restored' }
+  return { status: 'restored', chain: localProxyChain }
 }

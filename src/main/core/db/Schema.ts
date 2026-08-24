@@ -177,8 +177,13 @@ export const PROXIES_SCHEMA: TableSchema = {
     'CREATE INDEX IF NOT EXISTS idx_proxies_groupId ON proxies(groupId)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_name ON proxies(name)',
     'CREATE INDEX IF NOT EXISTS idx_proxies_host ON proxies(host)'
-  ],
-  foreignKeys: ['FOREIGN KEY (groupId) REFERENCES groups(id)']
+  ]
+  // 有意不声明 FOREIGN KEY (groupId) REFERENCES groups(id)：
+  // SQLiteDB.syncAllTableSchemas 只能用 ALTER TABLE ADD COLUMN 给旧库补字段，无法给已存在的
+  // 表补外键，会导致新装库和升级库的约束不一致。groupId 的合法性已经在应用层
+  // ProxyManager.resolveProxyGroupId 里校验（addProxy/updateProxy/batchMoveProxies/
+  // moveAllProxiesToGroup 四个写入口都会校验目标分组存在且 type === 'proxy'），
+  // 因此不需要数据库层外键。
 }
 
 // 代理检测历史；每次批量检测为每个代理保存一条不可变结果。

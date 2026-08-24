@@ -22,4 +22,35 @@ export class ProxyTestHistoryDao extends BaseDao<ProxyTestHistory> {
       )
       .all(proxyId, safeLimit) as ProxyTestHistory[]
   }
+
+  /** 代理被删除时清理其检测历史，避免残留永远无法再被查到的记录。 */
+  public deleteByProxyId(proxyId: string): number {
+    const info = this.dbInstance.db
+      .prepare(`DELETE FROM proxy_test_history WHERE proxyId = ?`)
+      .run(proxyId)
+    return info.changes
+  }
+
+  /**
+   * 每个代理只保留最近 keepPerProxy 条检测历史，其余删除。
+   * 用于避免长期批量检测导致 proxy_test_history 无限增长。
+   */
+  public pruneHistory(keepPerProxy = 100): number {
+    const safeKeep = Math.max(1, Math.min(keepPerProxy, 500))
+    const info = this.dbInstance.db
+      .prepare(
+        `DELETE FROM proxy_test_history
+         WHERE id IN (
+           SELECT id FROM (
+             SELECT id, ROW_NUMBER() OVER (
+               PARTITION BY proxyId ORDER BY checkTime DESC, id DESC
+             ) AS rn
+             FROM proxy_test_history
+           )
+           WHERE rn > ?
+         )`
+      )
+      .run(safeKeep)
+    return info.changes
+  }
 }

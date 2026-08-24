@@ -156,6 +156,13 @@ queue.on('finish', () => {
     activeNames.value = taskList.value
       .filter((task) => task.status === 'error' || task.status === 'cancelled')
       .map((task) => task.id)
+    // proxy_set 失败原因不止引擎不支持一种，CBS 也没有可靠区分的错误码/文案，
+    // 因此采用通用兜底：设置模式下只要有失败且引擎选择器当前隐藏，就临时显示出来，
+    // 让用户可以自行尝试切换引擎重试。
+    if (isSetMode.value && !proxyEngineVisible.value) {
+      proxyEngineVisible.value = true
+      ElMessage.warning(t('cloudPhone.proxyEngineFallbackHint'))
+    }
   } else if (isSetMode.value) {
     ElMessage.success(t('cloudPhone.batchSetProxyCompleted', { success }))
   } else {
@@ -510,9 +517,9 @@ const enqueueCloseProxyTasks = () => {
 const enqueueCustomProxyTasks = (
   parsed: ParsedProxyResult,
   formSnapshot: ProxyFormModel,
+  customFormSnapshot: CustomProxyFormModel,
   proxyInfoSnapshot: Record<string, any> | null,
-  isRestartSnapshot: boolean,
-  proxyId?: string
+  isRestartSnapshot: boolean
 ) => {
   const params = buildCustomProxyPayload(
     parsed,
@@ -527,6 +534,28 @@ const enqueueCustomProxyTasks = (
     proxyList.value
   )
 
+  // 落库延后到第一台设备下发成功之后再执行，且只执行一次：这样即使一批任务全部
+  // 失败或被取消，也不会在本地代理库留下一条从未真正生效的记录。
+  let savePromise: Promise<string | undefined> | undefined
+  const saveOnce = () => {
+    if (!savePromise) {
+      savePromise = (async () => {
+        try {
+          const saveResult = await saveCustomProxy(customFormSnapshot, parsed)
+          if (!saveResult.success) {
+            ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+            return undefined
+          }
+          return (saveResult.data as Proxy | undefined)?.id
+        } catch {
+          ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
+          return undefined
+        }
+      })()
+    }
+    return savePromise
+  }
+
   devices.value.forEach((device) => {
     queue.add({
       url: buildApiUrl(device.host_ip || '', `${API_CONFIG.PATHS.SET_PROXY}/${device.db_id || ''}`),
@@ -538,7 +567,8 @@ const enqueueCustomProxyTasks = (
           params,
           restartRequired: isRestartSnapshot,
           restartFailedMessage: t('cloudPhone.restartFailed'),
-          proxyId
+          transferAgentId: formSnapshot.isTransferAgent ? formSnapshot.transferAgentId : undefined,
+          onApplied: saveOnce
         })
         return { message: t('cloudPhone.proxySetSuccess') }
       }
@@ -603,27 +633,18 @@ const handleSubmit = async () => {
   if (isSetMode.value) {
     if (proxyMode.value === 'custom') {
       if (!customProxyForm.value.parsed) {
+        // 理论上不可达（前面已经校验过一次），但任何早退路径都必须复位执行状态，
+        // 否则弹窗会永久卡在"执行中"，只能关掉重开。
         ElMessage.warning(t('cloudPhone.parseFailed'))
+        resetExecutionState()
         return
       }
-      let savedProxyId: string | undefined
-      try {
-        const saveResult = await saveCustomProxy(
-          customProxyForm.value,
-          customProxyForm.value.parsed
-        )
-        savedProxyId = (saveResult.data as Proxy | undefined)?.id
-        if (!saveResult.success) ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
-      } catch {
-        ElMessage.warning(t('cloudPhone.proxySavedButFailed'))
-      }
-
       enqueueCustomProxyTasks(
         customProxyForm.value.parsed,
         { ...proxyForm.value },
+        { ...customProxyForm.value },
         customProxyInfo.value,
-        proxyForm.value.ipSimulatorDisabled ? isRestart.value : false,
-        savedProxyId
+        proxyForm.value.ipSimulatorDisabled ? isRestart.value : false
       )
     } else {
       enqueueSetProxyTasks(

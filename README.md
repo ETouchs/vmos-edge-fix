@@ -85,6 +85,24 @@ pnpm typecheck
 pnpm build
 ```
 
+### 单元测试
+
+```bash
+pnpm test
+```
+
+`better-sqlite3` 是原生模块，Electron 应用和 `vitest` 各自需要不同 ABI 的构建产物，不能共用同一份。`pnpm install` 之后（即 `postinstall` 跑完）默认是 Electron ABI，可以直接 `pnpm dev`；但涉及数据库的单测（用到真实 SQLite 的用例）需要先切到 Node ABI：
+
+```bash
+# 跑测试前
+pnpm rebuild:node
+
+# 跑测试后想继续 pnpm dev / pnpm build，切回来
+pnpm rebuild:electron
+```
+
+两个命令切换失败时都会自动回滚到切换前能用的那份构建产物，不会让应用和测试同时跑不起来。
+
 ## 构建和打包
 
 ### 当前平台测试包
@@ -143,6 +161,22 @@ git lfs pull
 ```bash
 pnpm store prune
 pnpm install --force
+```
+
+### 单元测试报 NODE_MODULE_VERSION 不匹配 / 数据库相关用例被跳过
+
+跑单测前忘了把 `better-sqlite3` 切到 Node ABI，或者跑完应用之后忘了切回去：
+
+```bash
+pnpm rebuild:node
+```
+
+如果这一步因为缺原生编译工具链而失败（报错信息类似"找不到 Visual Studio 安装"），说明本机没有安装
+"原生依赖构建失败"一节列出的工具链——该命令会自动回滚到切换前的状态，不会破坏现有的应用构建产物。
+跑完测试要继续 `pnpm dev` 或 `pnpm build`，记得切回 Electron ABI：
+
+```bash
+pnpm rebuild:electron
 ```
 
 ### 应用启动失败

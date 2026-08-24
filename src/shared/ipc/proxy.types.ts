@@ -17,9 +17,10 @@ export const PROXY_EVENTS = {
   DELETE_PROXY: 'PROXY:DELETE_PROXY',
   // 检查代理有效性
   CHECK_PROXY: 'PROXY:CHECK_PROXY',
-  // 批量检测、进度与历史
+  // 批量检测、进度、取消与历史
   BATCH_CHECK_PROXY: 'PROXY:BATCH_CHECK_PROXY',
   BATCH_CHECK_PROGRESS: 'PROXY:BATCH_CHECK_PROGRESS',
+  BATCH_CHECK_CANCEL: 'PROXY:BATCH_CHECK_CANCEL',
   GET_CHECK_HISTORY: 'PROXY:GET_CHECK_HISTORY',
   // 代理与云机绑定审计
   GET_USAGE_DETAIL: 'PROXY:GET_USAGE_DETAIL',
@@ -60,6 +61,8 @@ export interface ProxyBatchCheckResult {
   total: number
   success: number
   failed: number
+  /** 任务是否被主动取消（此时 success + failed 可能小于 total）。 */
+  cancelled?: boolean
 }
 
 /** 导出/导入的代理数据格式，不含自动生成字段 */

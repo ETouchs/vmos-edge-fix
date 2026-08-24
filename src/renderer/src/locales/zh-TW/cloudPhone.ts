@@ -371,6 +371,7 @@ export default {
   engineStandardDesc: '採用通用代理轉送方式，相容常見網路環境，適合大多數基礎代理使用情境。',
   engineEnhancedDesc:
     '採用更高效能的系統級代理能力，支援更穩定的流量接管與轉送，在複雜網路環境下可提供更好的相容性、連線成功率與執行效率。',
+  proxyEngineFallbackHint: '代理設定失敗，已為您顯示代理引擎選項，可嘗試切換為其他引擎後重新設定',
   ipSimulator: 'IP 模擬',
   ipSimulatorTip:
     '開啟 IP 模擬後，雲手機會根據代理的出口資訊，自動設定所在地區、時區、語言和定位等資訊。',

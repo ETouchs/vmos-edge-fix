@@ -289,7 +289,8 @@ export const buildProxyPayload = (
 
   return {
     params,
-    proxy
+    proxy,
+    transferAgent
   }
 }
 

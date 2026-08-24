@@ -31,7 +31,13 @@ interface ApplyCustomProxyOptions {
   params: Record<string, any>
   restartRequired: boolean
   restartFailedMessage: string
-  proxyId?: string
+  /** 中转代理来自本地代理库，下发前已知，不必等设备应用成功。 */
+  transferAgentId?: string
+  /**
+   * 设备下发成功后再落库，避免远端从未成功也在本地代理库留下记录。
+   * 返回值作为出口代理的绑定 id；不传或返回 undefined 时只绑定中转代理（如果有）。
+   */
+  onApplied?: () => Promise<string | undefined>
   onPhase?: (phase: ProxyOperationPhase) => void
 }
 
@@ -55,16 +61,21 @@ const restartDevice = async (device: Device, restartFailedMessage: string) => {
   )
 }
 
-const bindProxy = async (proxyId: string | undefined, device: Device) => {
-  if (!proxyId) return
+/** 一次性建立出口 + 中转代理（如果有）的绑定，避免只记出口导致中转代理被误判为未使用。 */
+export const bindProxiesToDevice = async (
+  proxyIds: Array<string | undefined>,
+  device: Device
+) => {
+  const ids = [...new Set(proxyIds.filter((id): id is string => Boolean(id)))]
+  if (!ids.length) return
 
   const response = await ipc.invoke(PROXY_EVENTS.BIND_DEVICE, {
-    proxyId,
+    proxyIds: ids,
     device: toRaw(device)
   })
   if (!response.success) {
     console.warn('[ProxyRuntimeService] Failed to record proxy binding', {
-      proxyId,
+      proxyIds: ids,
       deviceId: device.db_id || device.id,
       error: response.error
     })
@@ -105,11 +116,12 @@ export const applyProxyToDeviceRobust = async ({
   isRestart,
   onPhase
 }: RobustApplyProxyOptions): Promise<ApplyProxyResult> => {
-  const { params, proxy } = buildProxyPayload(form, proxyList, parseConfigFailedMessage, {
-    ipSimulatorMode,
-    extraDataKey,
-    isRestart
-  })
+  const { params, proxy, transferAgent } = buildProxyPayload(
+    form,
+    proxyList,
+    parseConfigFailedMessage,
+    { ipSimulatorMode, extraDataKey, isRestart }
+  )
 
   const simulationProfile =
     ipSimulatorMode === 'api' && form.ipSimulatorDisabled
@@ -154,7 +166,7 @@ export const applyProxyToDeviceRobust = async ({
     })
   }
 
-  await bindProxy(proxy.id, device)
+  await bindProxiesToDevice([proxy.id, transferAgent?.id], device)
 
   return {
     countryChanged,
@@ -169,7 +181,8 @@ export const applyCustomProxyToDeviceRobust = async ({
   params,
   restartRequired,
   restartFailedMessage,
-  proxyId,
+  transferAgentId,
+  onApplied,
   onPhase
 }: ApplyCustomProxyOptions) => {
   await applyDeviceProxy({
@@ -181,7 +194,8 @@ export const applyCustomProxyToDeviceRobust = async ({
       ? () => restartDevice(device, restartFailedMessage)
       : undefined
   })
-  await bindProxy(proxyId, device)
+  const proxyId = await onApplied?.()
+  await bindProxiesToDevice([proxyId, transferAgentId], device)
 }
 
 export const requiresProxyCountry = (proxy: Proxy | undefined, simulationEnabled: boolean) =>

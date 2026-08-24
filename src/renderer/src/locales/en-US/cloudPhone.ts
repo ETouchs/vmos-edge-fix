@@ -385,6 +385,8 @@ export default {
     'Uses general proxy forwarding, works well in typical network setups, and suits most basic proxy scenarios.',
   engineEnhancedDesc:
     'Uses higher-performance system-level proxy features for more stable traffic capture and forwarding, offering better compatibility, connection success, and efficiency in complex networks.',
+  proxyEngineFallbackHint:
+    'Failed to set the proxy. The proxy engine option is now shown so you can try another engine and set it again.',
   ipSimulator: 'IP Simulator',
   ipSimulatorTip:
     'After enabling IP simulator, cloud devices will automatically set region, timezone, language and location based on proxy exit info.',

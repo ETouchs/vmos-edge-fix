@@ -188,11 +188,13 @@ export function registerProxyHandlers() {
     }
   })
 
-  handle<{ proxyId: string; device: Device }, void>(
+  // proxyIds 用于一次性建立出口 + 中转代理的绑定；proxyId 是历史单代理入参，两者都传时以 proxyIds 为准。
+  handle<{ proxyId?: string; proxyIds?: string[]; device: Device }, void>(
     PROXY_EVENTS.BIND_DEVICE,
-    async ({ proxyId, device }) => {
+    async ({ proxyId, proxyIds, device }) => {
       try {
-        proxyUsageManager.bindDevice(proxyId, device)
+        const ids = proxyIds && proxyIds.length > 0 ? proxyIds : proxyId ? [proxyId] : []
+        if (ids.length > 0) proxyUsageManager.bindDevices(ids, device)
         return { success: true }
       } catch (error) {
         return handleError(error)
@@ -264,6 +266,19 @@ export function registerProxyHandlers() {
       logger.info(`[ProxyHandler] BATCH_CHECK_PROXY request: count=${proxyIds.length}`)
       try {
         return { success: true, data: await getBatchTestService().run(taskId, proxyIds) }
+      } catch (error) {
+        return handleError(error)
+      }
+    }
+  )
+
+  handle<{ taskId: string }, { cancelled: boolean }>(
+    PROXY_EVENTS.BATCH_CHECK_CANCEL,
+    async ({ taskId }) => {
+      try {
+        const cancelled = getBatchTestService().cancel(taskId)
+        logger.info(`[ProxyHandler] BATCH_CHECK_CANCEL request: taskId=${taskId}, cancelled=${cancelled}`)
+        return { success: true, data: { cancelled } }
       } catch (error) {
         return handleError(error)
       }

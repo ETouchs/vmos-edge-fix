@@ -179,10 +179,6 @@ export class ProxyUsageManager {
     })
   }
 
-  public bindDevice(proxyId: string, device: Device, verified = false): void {
-    this.bindDevices([proxyId], device, verified)
-  }
-
   public bindDevices(proxyIds: string[], device: Device, verified = false): void {
     const uniqueProxyIds = [...new Set(proxyIds)]
     if (!uniqueProxyIds.length) return

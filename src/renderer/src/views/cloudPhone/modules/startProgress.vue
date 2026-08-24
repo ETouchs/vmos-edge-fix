@@ -50,6 +50,7 @@ import {
   type StartProxyRecoveryPhase
 } from '../utils/startProxyRecovery'
 import { isRequestTimeoutError } from '../utils/proxyOperationRetry'
+import { bindProxiesToDevice } from '../services/proxyRuntimeService'
 
 const { t } = useI18n()
 
@@ -166,6 +167,13 @@ const recoverStartedTask = async (task: StartTask, proxies: Proxy[]) => {
     if (result.status === 'config_unavailable') {
       failTask(task, 'proxy', t('cloudPhone.proxyCheckRepairConfigUnavailable'))
       return
+    }
+
+    if (result.status === 'restored') {
+      await bindProxiesToDevice(
+        [result.chain.exitProxy.id, result.chain.transferProxy?.id],
+        task.device
+      )
     }
 
     task.status = 'success'

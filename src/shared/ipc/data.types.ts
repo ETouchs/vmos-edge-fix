@@ -187,7 +187,8 @@ export interface ProxyTestHistory {
   city?: string
   timezone?: string
   loc?: string
-  attempts: number
+  /** 实际检测次数；无法确定真实次数时（如 worker 超时/崩溃）为 null，不做猜测。 */
+  attempts: number | null
   duration: number
   checkTime: number
 }

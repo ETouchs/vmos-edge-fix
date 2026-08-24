@@ -5,6 +5,7 @@
     width="560px"
     :show-close="!running"
     :close-on-click-modal="false"
+    :close-on-press-escape="!running"
     append-to-body
   >
     <div class="test-progress">
@@ -43,10 +44,20 @@
         show-icon
         :title="t('proxy.batchTestFinished')"
       />
+      <el-alert
+        v-else-if="!running && completed < total"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="t('proxy.batchTestCancelled')"
+      />
     </div>
 
     <template #footer>
-      <el-button :disabled="running" type="primary" @click="visible = false">
+      <el-button v-if="running" :loading="cancelling" @click="handleCancel">
+        {{ t('proxy.batchTestCancel') }}
+      </el-button>
+      <el-button v-else type="primary" @click="visible = false">
         {{ t('common.confirm') }}
       </el-button>
     </template>
@@ -74,6 +85,7 @@ const currentError = ref('')
 const currentPhase = ref<'testing' | 'retrying'>()
 const currentAttempt = ref(0)
 const maxAttempts = ref(0)
+const cancelling = ref(false)
 let removeProgressListener: (() => void) | undefined
 
 const percentage = computed(() =>
@@ -102,14 +114,24 @@ const init = (id: string, count: number) => {
   currentPhase.value = undefined
   currentAttempt.value = 0
   maxAttempts.value = 0
+  cancelling.value = false
   running.value = true
   visible.value = true
 }
 
 const finishWithError = (error: string) => {
   running.value = false
+  cancelling.value = false
   currentStatus.value = 'failed'
   currentError.value = error
+}
+
+// cancelling 不在这里复位：running 会在收到 finished:true 的进度后变 false，
+// 按钮届时会切换成“确定”，cancelling 状态自然失去意义。
+const handleCancel = async () => {
+  if (!running.value || cancelling.value) return
+  cancelling.value = true
+  await ipc.invoke(PROXY_EVENTS.BATCH_CHECK_CANCEL, { taskId: taskId.value })
 }
 
 onMounted(() => {
